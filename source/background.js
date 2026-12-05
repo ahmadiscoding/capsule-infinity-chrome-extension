@@ -125,6 +125,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         content: fullContent,
         rawTranscript: transfer.metadata.rawTranscript || '',
         attachments: transfer.metadata.attachments || [],
+        resourcesDetected: transfer.metadata.resourcesDetected || [],
+        includeSummary: !!transfer.metadata.includeSummary,
+        linkFiles: !!transfer.metadata.linkFiles,
+        resourceIds: transfer.metadata.resourceIds || [],
+        resourcePack: transfer.metadata.resourcePack || '',
+        resourceQuery: transfer.metadata.resourceQuery || '',
         id: uuid,
         metadata: {
           createdAt: Date.now(),
@@ -165,6 +171,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 content: JSON.stringify({
                   content: capsule.content || '',
                   attachments: capsule.attachments || [],
+                  resourcesDetected: capsule.resourcesDetected || [],
+                  includeSummary: !!capsule.includeSummary,
+                  linkFiles: !!capsule.linkFiles,
+                  resourceIds: capsule.resourceIds || [],
                   platform: capsule.platform || 'unknown',
                   sourceUrl: capsule.sourceUrl || '',
                   folderId: capsule.folderId || 'default',
@@ -813,6 +823,10 @@ async function syncToServer() {
           content: JSON.stringify({
             content: capsule.content || '',
             attachments: capsule.attachments || [],
+            resourcesDetected: capsule.resourcesDetected || [],
+            includeSummary: !!capsule.includeSummary,
+            linkFiles: !!capsule.linkFiles,
+            resourceIds: capsule.resourceIds || [],
             savingsPercent: capsule.savingsPercent || 0,
             rawTokens: capsule.rawTokens || 0,
             compressedTokens: capsule.compressedTokens || 0,
@@ -923,6 +937,10 @@ async function syncFromServer() {
             savingsPercent: parsed.savingsPercent ?? local?.savingsPercent ?? 0,
             rawTokens: parsed.rawTokens ?? local?.rawTokens ?? 0,
             compressedTokens: parsed.compressedTokens ?? local?.compressedTokens ?? 0,
+            resourcesDetected: parsed.resourcesDetected ?? local?.resourcesDetected ?? [],
+            includeSummary: parsed.includeSummary ?? local?.includeSummary ?? false,
+            linkFiles: parsed.linkFiles ?? local?.linkFiles ?? false,
+            resourceIds: parsed.resourceIds ?? local?.resourceIds ?? [],
             createdAt: new Date(row.created_at).getTime(),
             updatedAt: parsed.updatedAt || new Date(row.created_at).getTime(),
             metadata: {
@@ -935,6 +953,8 @@ async function syncFromServer() {
           if (local) {
             if (local.rawTranscript !== undefined) cap.rawTranscript = local.rawTranscript;
             if (local.rawContent !== undefined) cap.rawContent = local.rawContent;
+            if (local.resourcePack !== undefined) cap.resourcePack = local.resourcePack;
+            if (local.resourceQuery !== undefined) cap.resourceQuery = local.resourceQuery;
             cap.attachments = local.attachments || parsed.attachments || [];
           } else if (parsed.attachments) {
             cap.attachments = parsed.attachments;
