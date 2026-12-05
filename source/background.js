@@ -3,11 +3,11 @@
 // ============================================
 
 try {
-  importScripts('lib/supabase-js.js', 'lib/supabase-client.js');
+  importScripts('lib/supabase-js.js', 'lib/supabase-client.js', 'lib/resource-tools.js', 'lib/vault.js');
 } catch (e) {
   console.warn('[Background] importScripts relative failed, trying root-relative path:', e);
   try {
-    importScripts('/lib/supabase-js.js', '/lib/supabase-client.js');
+    importScripts('/lib/supabase-js.js', '/lib/supabase-client.js', '/lib/resource-tools.js', '/lib/vault.js');
   } catch (err) {
     console.error('[Background] importScripts failed to load Supabase libraries:', err);
   }
@@ -82,6 +82,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 const activeTransfers = {};
+const activeResourceUploads = {};
 
 // Message handler
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -569,6 +570,171 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
       })();
       return true; // Keep message channel open for async response
+    }
+
+    case 'RESOURCE_PUT_START': {
+      try {
+        const { uploadId, meta } = message;
+        if (!uploadId) {
+          sendResponse({ error: 'INVALID_UPLOAD_ID' });
+          return false;
+        }
+        activeResourceUploads[uploadId] = {
+          meta: meta || {},
+          chunks: [],
+          totalBytes: 0
+        };
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ error: err?.message || 'RESOURCE_PUT_START_FAILED' });
+      }
+      return false;
+    }
+
+    case 'RESOURCE_PUT_CHUNK': {
+      const { uploadId, index, base64 } = message;
+      const upload = activeResourceUploads[uploadId];
+      if (!upload) {
+        sendResponse({ error: 'UPLOAD_NOT_FOUND' });
+        return false;
+      }
+      try {
+        const bin = atob(base64 || '');
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        upload.totalBytes += bytes.byteLength;
+        if (upload.totalBytes > CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES) {
+          delete activeResourceUploads[uploadId];
+          sendResponse({ error: 'FILE_TOO_LARGE' });
+          return false;
+        }
+        upload.chunks[index] = bytes;
+        sendResponse({ ok: true });
+      } catch (err) {
+        delete activeResourceUploads[uploadId];
+        sendResponse({ error: err?.message || 'CHUNK_DECODE_FAILED' });
+      }
+      return false;
+    }
+
+    case 'RESOURCE_PUT_END': {
+      const { uploadId } = message;
+      const upload = activeResourceUploads[uploadId];
+      if (!upload) {
+        sendResponse({ error: 'UPLOAD_NOT_FOUND' });
+        return false;
+      }
+      delete activeResourceUploads[uploadId];
+      (async () => {
+        try {
+          const name = upload.meta?.name || 'unnamed';
+          const mime = upload.meta?.mime || 'application/octet-stream';
+          const fileType = CapsuleResourceTools.classifyFile(name, mime);
+          if (!['text', 'markdown', 'code'].includes(fileType)) {
+            sendResponse({ error: 'UNSUPPORTED_FILE_TYPE', fileType });
+            return;
+          }
+          const blob = new Blob(upload.chunks, { type: mime });
+          if (blob.size > CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES) {
+            sendResponse({ error: 'FILE_TOO_LARGE' });
+            return;
+          }
+          const buf = await blob.arrayBuffer();
+          const hash = await CapsuleResourceTools.sha256Hex(buf);
+          const existing = await CapsuleVault.getResource(hash);
+          if (existing) {
+            sendResponse({ hash, readable: !!existing.readable, tokens: existing.tokens || 0 });
+            return;
+          }
+          const text = new TextDecoder().decode(buf);
+          const tokens = CapsuleResourceTools.estimateTokens(text);
+          await CapsuleVault.putResource({
+            hash,
+            name,
+            type: fileType,
+            mime,
+            size: blob.size,
+            blob,
+            readable: true,
+            tokens,
+            addedAt: Date.now()
+          });
+          const chunks = CapsuleResourceTools.splitIntoChunks(text, { fileType });
+          await CapsuleVault.putChunks(hash, chunks);
+          sendResponse({ hash, readable: true, tokens });
+        } catch (err) {
+          sendResponse({ error: err?.message || 'RESOURCE_PUT_FAILED' });
+        }
+      })();
+      return true;
+    }
+
+    case 'RESOURCE_FIND': {
+      (async () => {
+        try {
+          const res = await CapsuleVault.findByNameSize(message.name, message.size);
+          if (!res) {
+            sendResponse({ found: false });
+          } else {
+            sendResponse({ found: true, hash: res.hash, type: res.type, tokens: res.tokens || 0 });
+          }
+        } catch (err) {
+          sendResponse({ found: false, error: err?.message || 'RESOURCE_FIND_FAILED' });
+        }
+      })();
+      return true;
+    }
+
+    case 'RESOURCE_BUILD_PACK': {
+      (async () => {
+        try {
+          const hashes = Array.isArray(message.hashes) ? message.hashes : [];
+          const files = [];
+          for (const h of hashes) {
+            const rec = await CapsuleVault.getResource(h);
+            if (rec && rec.readable && rec.blob) {
+              const text = await rec.blob.text();
+              files.push({ name: rec.name, type: rec.type, hash: rec.hash, readable: true, text });
+            } else {
+              files.push({ name: rec?.name || h, type: rec?.type || 'unsupported', hash: h, readable: false, reason: 'Not in local vault' });
+            }
+          }
+          const budget = message.tokenBudget || CapsuleResourceTools.CAPSULE_LIMITS.LAYER1_TOKEN_BUDGET;
+          const pack = CapsuleResourceTools.buildLayer1Pack({
+            files,
+            query: message.query || '',
+            tokenBudget: budget
+          });
+          sendResponse(pack);
+        } catch (err) {
+          sendResponse({ error: err?.message || 'RESOURCE_BUILD_PACK_FAILED' });
+        }
+      })();
+      return true;
+    }
+
+    case 'RESOURCE_LINK': {
+      (async () => {
+        try {
+          await CapsuleVault.linkCapsule(message.capsuleId, message.hashes || []);
+          sendResponse({ ok: true });
+        } catch (err) {
+          sendResponse({ error: err?.message || 'RESOURCE_LINK_FAILED' });
+        }
+      })();
+      return true;
+    }
+
+    case 'RESOURCE_DELETE': {
+      (async () => {
+        try {
+          await CapsuleVault.deleteResource(message.hash);
+          sendResponse({ ok: true });
+        } catch (err) {
+          sendResponse({ error: err?.message || 'RESOURCE_DELETE_FAILED' });
+        }
+      })();
+      return true;
     }
 
     default:
