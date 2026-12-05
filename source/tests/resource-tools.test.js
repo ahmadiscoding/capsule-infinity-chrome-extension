@@ -90,6 +90,38 @@ async function runTest(name, fn) {
     assert.strictEqual(hex, 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
   });
 
+  await runTest('buildLayer1Pack skips overlapping chunks', () => {
+    const lines = Array.from({ length: 40 }, (_, i) => `Line ${i + 1}: keyword alpha beta gamma delta`);
+    const doc = lines.join('\n');
+    const pack = RT.buildLayer1Pack({
+      files: [{ name: 'overlap.txt', type: 'text', hash: 'ov1', readable: true, text: doc }],
+      query: 'keyword alpha',
+      tokenBudget: 2000,
+      maxChunksPerFile: 6
+    });
+    const ranges = pack.includedChunks.map((c) => {
+      const m = c.ref.match(/^L(\d+)-(\d+)$/);
+      return [Number(m[1]), Number(m[2])];
+    });
+    for (let i = 0; i < ranges.length; i++) {
+      for (let j = i + 1; j < ranges.length; j++) {
+        const overlaps = ranges[i][0] <= ranges[j][1] && ranges[i][1] >= ranges[j][0];
+        assert.strictEqual(overlaps, false, `Chunks ${ranges[i]} and ${ranges[j]} overlap`);
+      }
+    }
+  });
+
+  await runTest('composeInjectionText handles all flag combinations', () => {
+    const base = 'Base chat context';
+    assert.strictEqual(RT.composeInjectionText({ content: base, includeSummary: false, resourcePack: 'PACK' }), base);
+    const withDigest = RT.composeInjectionText({ content: base, includeSummary: true, resourceDigest: 'DIGEST', resourcePack: 'PACK' });
+    assert.ok(withDigest.includes('## RESOURCES') && withDigest.includes('DIGEST') && !withDigest.includes('PACK'));
+    const withPack = RT.composeInjectionText({ content: base, includeSummary: true, resourcePack: 'PACK' });
+    assert.ok(withPack.includes('## RESOURCES') && withPack.includes('PACK'));
+    const missingLocal = RT.composeInjectionText({ content: base, includeSummary: true, resourcesDetected: [{ name: 'a.pdf', readable: false }] });
+    assert.ok(missingLocal.includes('not available on this device') && missingLocal.includes('a.pdf'));
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 })();

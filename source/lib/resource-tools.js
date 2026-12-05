@@ -3,9 +3,17 @@
 // Chunking, Outline, BM25 Search, Layer 1 Pack
 // ============================================
 
-const CapsuleResourceTools = {
+const CAPSULE_LIMITS = {
+  LAYER1_TOKEN_BUDGET: 2000,
+  WARN_TOKENS: 4000,
   MAX_FILE_BYTES: 10 * 1024 * 1024, // Placeholder 10 MB cap until spike tuning
-  CHARS_PER_TOKEN: 4, // Rough estimate (~4 chars per token)
+  CHARS_PER_TOKEN: 4 // Rough estimate (~4 chars per token)
+};
+
+const CapsuleResourceTools = {
+  CAPSULE_LIMITS,
+  MAX_FILE_BYTES: CAPSULE_LIMITS.MAX_FILE_BYTES,
+  CHARS_PER_TOKEN: CAPSULE_LIMITS.CHARS_PER_TOKEN,
 
   STOPWORDS: new Set([
     'a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'by', 'for', 'from',
@@ -243,7 +251,7 @@ const CapsuleResourceTools = {
     return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
   },
 
-  buildLayer1Pack({ files = [], query = '', tokenBudget = 2000, maxChunksPerFile = 6 } = {}) {
+  buildLayer1Pack({ files = [], query = '', tokenBudget = CAPSULE_LIMITS.LAYER1_TOKEN_BUDGET, maxChunksPerFile = 6 } = {}) {
     const GROUNDING = 'Use only the excerpts below. Cite as [file:ref]. If the answer is not in them, say so.';
     const normQuery = this.normalizeQuery(query);
     const skipped = [];
@@ -260,14 +268,25 @@ const CapsuleResourceTools = {
       const fileType = file.type || this.classifyFile(file.name);
       const chunks = this.splitIntoChunks(file.text, { fileType });
       const outline = this.buildOutline(file.text, fileType).slice(0, 15);
-      let selected = [];
+      const overlapsAny = (cand, chosen) => chosen.some((x) => cand.startLine <= x.chunk.endLine && cand.endLine >= x.chunk.startLine);
+      const selected = [];
       if (normQuery) {
         const idx = this.bm25Build(chunks);
-        const hits = this.bm25Search(idx, normQuery, maxChunksPerFile);
-        selected = hits.map((h) => ({ chunk: chunks[h.chunkIndex], score: h.score })).filter((x) => x.chunk);
+        const hits = this.bm25Search(idx, normQuery, chunks.length);
+        for (const h of hits) {
+          const c = chunks[h.chunkIndex];
+          if (!c || overlapsAny(c, selected)) continue;
+          selected.push({ chunk: c, score: h.score });
+          if (selected.length >= maxChunksPerFile) break;
+        }
       }
       if (selected.length === 0) {
-        selected = chunks.slice(0, maxChunksPerFile).map((c, i) => ({ chunk: c, score: maxChunksPerFile - i }));
+        for (let i = 0; i < chunks.length && selected.length < maxChunksPerFile; i++) {
+          const c = chunks[i];
+          if (!overlapsAny(c, selected)) {
+            selected.push({ chunk: c, score: maxChunksPerFile - selected.length });
+          }
+        }
       }
       fileStates.push({ name: file.name, outline, selected });
     }
@@ -350,6 +369,22 @@ const CapsuleResourceTools = {
       skipped,
       truncated
     };
+  },
+
+  composeInjectionText({ content = '', includeSummary = false, resourcePack = '', resourceDigest = '', resourcesDetected = [] } = {}) {
+    const base = content || '';
+    if (!includeSummary) return base;
+
+    const body = (resourceDigest && String(resourceDigest).trim())
+      || (resourcePack && String(resourcePack).trim())
+      || 'Resource summary is not available on this device.';
+
+    const unreadable = (Array.isArray(resourcesDetected) ? resourcesDetected : []).filter((r) => r && r.readable === false);
+    let section = `\n\n---\n\n## RESOURCES\n\n${body}`;
+    if (unreadable.length > 0 && !body.includes('## Files not readable')) {
+      section += `\n\nUnreadable files (contents not available):\n${unreadable.map((r) => `- ${r.name || 'unknown'}`).join('\n')}`;
+    }
+    return base + section;
   }
 };
 
