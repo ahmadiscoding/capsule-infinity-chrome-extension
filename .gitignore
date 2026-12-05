@@ -32,3 +32,6 @@ supabase/.temp/
 
 # Internal compliance notes
 CONSENT_NOTICE.md
+
+# Store build output
+dist/
