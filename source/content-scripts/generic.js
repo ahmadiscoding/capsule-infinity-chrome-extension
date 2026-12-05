@@ -647,6 +647,25 @@
 
       const msgs = [];
       const allAttachments = [];
+      const MAX_INLINE_FILE_CHARS = 6000;
+      const MAX_INLINE_TOTAL_CHARS = 15000;
+      let inlineCharsUsed = 0;
+      const formatInlinedDoc = (docName, rawDocText) => {
+        const trimmed = (typeof rawDocText === 'string') ? rawDocText.trim() : '';
+        if (!trimmed) return null;
+        const totalLen = trimmed.length;
+        const remaining = Math.max(0, MAX_INLINE_TOTAL_CHARS - inlineCharsUsed);
+        const allowed = Math.min(MAX_INLINE_FILE_CHARS, remaining);
+        if (allowed <= 0) {
+          return `[Uploaded Document: ${docName}]\n[file truncated: 0 of ${totalLen} chars]`;
+        }
+        if (totalLen > allowed) {
+          inlineCharsUsed += allowed;
+          return `[Uploaded Document: ${docName}]\n${trimmed.slice(0, allowed)}\n[file truncated: ${allowed} of ${totalLen} chars]`;
+        }
+        inlineCharsUsed += totalLen;
+        return `[Uploaded Document: ${docName}]\n${trimmed}`;
+      };
 
       rawMsgs.forEach(msg => {
         const sender = (msg.sender || msg.role || '').toLowerCase();
@@ -668,10 +687,9 @@
               allAttachments.push(attMeta);
             }
 
-            // Map extracted_content into parsed transcript so user-uploaded files aren't ignored
-            if (att.extracted_content && typeof att.extracted_content === 'string' && att.extracted_content.trim()) {
-              parts.push(`[Uploaded Document: ${attName}]\n${att.extracted_content.trim()}`);
-            }
+            // Map extracted_content into parsed transcript (capped per file and per capture)
+            const inlinedAtt = formatInlinedDoc(attName, att.extracted_content);
+            if (inlinedAtt) parts.push(inlinedAtt);
           });
         }
 
@@ -689,9 +707,8 @@
             if (!allAttachments.some(a => a.name === fName && a.size === fSize)) {
               allAttachments.push(fMeta);
             }
-            if (f.extracted_content && typeof f.extracted_content === 'string' && f.extracted_content.trim()) {
-              parts.push(`[Uploaded Document: ${fName}]\n${f.extracted_content.trim()}`);
-            }
+            const inlinedFile = formatInlinedDoc(fName, f.extracted_content);
+            if (inlinedFile) parts.push(inlinedFile);
           });
         }
 
@@ -717,9 +734,8 @@
                 allAttachments.push(docMeta);
               }
               const docText = block.extracted_content || block.text || (block.source?.type === 'text' ? block.source.data : '');
-              if (docText && typeof docText === 'string' && docText.trim()) {
-                parts.push(`[Uploaded Document: ${docName}]\n${docText.trim()}`);
-              }
+              const inlinedBlock = formatInlinedDoc(docName, docText);
+              if (inlinedBlock) parts.push(inlinedBlock);
             } else if (block.text && typeof block.text === 'string') {
               parts.push(block.text);
             }
@@ -1536,7 +1552,8 @@
     }
 
     if (Array.isArray(messagesOrText)) {
-      rawFormatted = messagesOrText.map(m => `[${m.role.toUpperCase()}]:\n${m.content}`).join('\n\n---\n\n').substring(0, 100000);
+      const fullJoined = messagesOrText.map(m => `[${m.role.toUpperCase()}]:\n${m.content}`).join('\n\n---\n\n');
+      rawFormatted = (typeof CapsuleStorage !== 'undefined' && CapsuleStorage.getBalancedTranscript) ? CapsuleStorage.getBalancedTranscript(fullJoined, 100000) : fullJoined.substring(0, 100000);
       messageCount = messagesOrText.length;
       const firstUser = messagesOrText.find(m => m.role === 'user');
       titleSrc = firstUser ? firstUser.content : document.title;
@@ -1550,7 +1567,8 @@
         }
       });
     } else {
-      rawFormatted = String(messagesOrText).substring(0, 100000);
+      const fullStr = String(messagesOrText);
+      rawFormatted = (typeof CapsuleStorage !== 'undefined' && CapsuleStorage.getBalancedTranscript) ? CapsuleStorage.getBalancedTranscript(fullStr, 100000) : fullStr.substring(0, 100000);
       messageCount = (rawFormatted.match(/\[(USER|ASSISTANT|SYSTEM|YOU|GEMINI|CLAUDE|CHATGPT)\]:/gi) || []).length || 1;
       titleSrc = document.title || 'Captured Conversation';
     }
