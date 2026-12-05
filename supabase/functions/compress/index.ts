@@ -19,8 +19,11 @@ const MONTHLY_FREE_LIMIT = 20;
 const GEMINI_DAILY_CAP = 500;
 const GROQ_DAILY_CAP = 2000;
 
-// Provider call timeout — 25s gives ample headroom for cold starts and heavy transcripts
-const PROVIDER_TIMEOUT_MS = 25000;
+// Provider call timeout & overall deadline guards (client aborts at 40s)
+const PROVIDER_TIMEOUT_MS = 16000;
+const MAX_ATTEMPTS_PER_PROVIDER = 3;
+const OVERALL_DEADLINE_MS = 33000;
+const PRIMARY_BUDGET_MS = 20000;
 
 // ============================================================
 // DYNAMIC SELF-HEALING LIVE MODEL DISCOVERY ENGINE
@@ -62,13 +65,13 @@ const STATIC_GROQ_FALLBACKS = [
 ];
 
 // Dynamically fetch live available models directly from Google AI Studio
-async function getLiveGeminiModels(): Promise<string[]> {
+async function getLiveGeminiModels(deadlineMs: number): Promise<string[]> {
   const now = Date.now();
   if (modelCache.gemini.models.length > 0 && (now - modelCache.gemini.lastFetched < CACHE_TTL_MS)) {
     return modelCache.gemini.models;
   }
 
-  if (!GEMINI_API_KEY) return STATIC_GEMINI_FALLBACKS;
+  if (!GEMINI_API_KEY || (deadlineMs - now) < 8000) return STATIC_GEMINI_FALLBACKS;
 
   try {
     const controller = new AbortController();
@@ -114,13 +117,13 @@ async function getLiveGeminiModels(): Promise<string[]> {
 }
 
 // Dynamically fetch live available models directly from GroqCloud API
-async function getLiveGroqModels(): Promise<string[]> {
+async function getLiveGroqModels(deadlineMs: number): Promise<string[]> {
   const now = Date.now();
   if (modelCache.groq.models.length > 0 && (now - modelCache.groq.lastFetched < CACHE_TTL_MS)) {
     return modelCache.groq.models;
   }
 
-  if (!GROQ_API_KEY) return STATIC_GROQ_FALLBACKS;
+  if (!GROQ_API_KEY || (deadlineMs - now) < 8000) return STATIC_GROQ_FALLBACKS;
 
   try {
     const controller = new AbortController();
@@ -243,9 +246,9 @@ function isTechnicalTranscript(text: string): boolean {
 }
 
 // Call single Gemini model
-async function callGeminiWithModel(transcript: string, model: string): Promise<any> {
+async function callGeminiWithModel(transcript: string, model: string, timeoutMs: number): Promise<any> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
@@ -285,31 +288,37 @@ async function callGeminiWithModel(transcript: string, model: string): Promise<a
   }
 }
 
-// Call Gemini iterating dynamically through its live model catalog
-async function callGemini(transcript: string): Promise<{ capsule: any; modelUsed: string }> {
+// Call Gemini iterating through at most MAX_ATTEMPTS_PER_PROVIDER models within deadlineMs
+async function callGemini(transcript: string, deadlineMs: number, requestStartMs: number): Promise<{ capsule: any; modelUsed: string }> {
   if (!GEMINI_API_KEY) throw new Error("Gemini API key not configured");
 
-  const models = await getLiveGeminiModels();
+  const models = (await getLiveGeminiModels(deadlineMs)).slice(0, MAX_ATTEMPTS_PER_PROVIDER);
   let lastError: any = null;
   for (let i = 0; i < models.length; i++) {
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs < 3000) {
+      console.warn(`⏱️ [Timing] Gemini stopping: remaining=${remainingMs}ms (<3000ms)`);
+      break;
+    }
     const model = models[i];
+    const timeoutMs = Math.min(PROVIDER_TIMEOUT_MS, remainingMs);
+    console.log(`⏱️ [Timing] provider=gemini model=${model} attempt=${i + 1}/${models.length} elapsed=${Date.now() - requestStartMs}ms remaining=${remainingMs}ms timeout=${timeoutMs}ms`);
     try {
-      console.log(`🌌 [Gemini] Calling live model "${model}"... (${i + 1}/${models.length})`);
-      const capsule = await callGeminiWithModel(transcript, model);
-      console.log(`✨ [Gemini] Model "${model}" completed compression successfully!`);
+      const capsule = await callGeminiWithModel(transcript, model, timeoutMs);
+      console.log(`✨ [Gemini] Model "${model}" completed in ${Date.now() - requestStartMs}ms total.`);
       return { capsule, modelUsed: model };
     } catch (err: any) {
       lastError = err;
-      console.warn(`⚠️ [Gemini] Model "${model}" failed (${err.message}). Trying next discovered model...`);
+      console.warn(`⚠️ [Gemini] Model "${model}" failed (${err.message}).`);
     }
   }
-  throw lastError || new Error("All live Gemini models in chain exhausted");
+  throw lastError || new Error("Gemini models exhausted or deadline reached");
 }
 
 // Call a single Groq model with AbortController timeout
-async function callGroqWithModel(transcript: string, model: string): Promise<any> {
+async function callGroqWithModel(transcript: string, model: string, timeoutMs: number): Promise<any> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -348,25 +357,31 @@ async function callGroqWithModel(transcript: string, model: string): Promise<any
   }
 }
 
-// Call Groq iterating dynamically through its live model catalog
-async function callGroq(transcript: string): Promise<{ capsule: any; modelUsed: string }> {
+// Call Groq iterating through at most MAX_ATTEMPTS_PER_PROVIDER models within deadlineMs
+async function callGroq(transcript: string, deadlineMs: number, requestStartMs: number): Promise<{ capsule: any; modelUsed: string }> {
   if (!GROQ_API_KEY) throw new Error("Groq API key not configured");
 
-  const models = await getLiveGroqModels();
+  const models = (await getLiveGroqModels(deadlineMs)).slice(0, MAX_ATTEMPTS_PER_PROVIDER);
   let lastError: any = null;
   for (let i = 0; i < models.length; i++) {
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs < 3000) {
+      console.warn(`⏱️ [Timing] Groq stopping: remaining=${remainingMs}ms (<3000ms)`);
+      break;
+    }
     const model = models[i];
+    const timeoutMs = Math.min(PROVIDER_TIMEOUT_MS, remainingMs);
+    console.log(`⏱️ [Timing] provider=groq model=${model} attempt=${i + 1}/${models.length} elapsed=${Date.now() - requestStartMs}ms remaining=${remainingMs}ms timeout=${timeoutMs}ms`);
     try {
-      console.log(`🎰 [Groq] Calling live model "${model}"... (${i + 1}/${models.length})`);
-      const capsule = await callGroqWithModel(transcript, model);
-      console.log(`✅ [Groq] Model "${model}" delivered compression successfully!`);
+      const capsule = await callGroqWithModel(transcript, model, timeoutMs);
+      console.log(`✅ [Groq] Model "${model}" completed in ${Date.now() - requestStartMs}ms total.`);
       return { capsule, modelUsed: model };
     } catch (err: any) {
       lastError = err;
-      console.warn(`⚠️ [Groq] Model "${model}" failed (${err.message}). Trying next discovered model...`);
+      console.warn(`⚠️ [Groq] Model "${model}" failed (${err.message}).`);
     }
   }
-  throw lastError || new Error("All live Groq models in chain exhausted");
+  throw lastError || new Error("Groq models exhausted or deadline reached");
 }
 
 // In-memory per-user burst rate-limiter (3-second guard to prevent automated DoS spam)
@@ -393,6 +408,9 @@ serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
+
+  const requestStartMs = Date.now();
+  const overallDeadlineMs = requestStartMs + OVERALL_DEADLINE_MS;
 
   try {
     // 1. Auth check
@@ -444,142 +462,151 @@ serve(async (req: Request) => {
       transcript = `${transcript.slice(0, half)}\n\n[... Middle of conversation omitted for length ...]\n\n${transcript.slice(-half)}`;
     }
 
-    // 2. Per-user monthly limit check via SECURITY DEFINER RPC (mandatory for all authenticated users)
-    const { data: usageData, error: usageErr } = await supabaseAdmin.rpc("check_and_increment_usage", {
-      target_user_id: user.id,
-      max_limit: MONTHLY_FREE_LIMIT
-    });
+    // 2. Daily provider capacity check (read-only, single query) BEFORE charging user quota
+    const today = new Date().toISOString().split("T")[0];
+    const { data: dailyRows, error: dailyErr } = await supabaseAdmin
+      .from("provider_daily_usage")
+      .select("provider, call_count")
+      .eq("usage_date", today)
+      .in("provider", ["gemini", "groq"]);
 
-    if (usageErr) {
-      console.error("?? [Quota] RPC check_and_increment_usage error:", usageErr.message);
+    const dailyCounts: Record<string, number> = { gemini: 0, groq: 0 };
+    if (!dailyErr && Array.isArray(dailyRows)) {
+      for (const row of dailyRows) {
+        if (row.provider) dailyCounts[row.provider] = row.call_count || 0;
+      }
+    }
+    const geminiAllowed = !!GEMINI_API_KEY && dailyCounts.gemini < GEMINI_DAILY_CAP;
+    const groqAllowed = !!GROQ_API_KEY && dailyCounts.groq < GROQ_DAILY_CAP;
+
+    if (!geminiAllowed && !groqAllowed) {
+      console.warn(`🚫 [Capacity] Daily caps reached (gemini=${dailyCounts.gemini}/${GEMINI_DAILY_CAP}, groq=${dailyCounts.groq}/${GROQ_DAILY_CAP})`);
       return new Response(
-        JSON.stringify({ error: "SERVICE_UNAVAILABLE", message: "Unable to verify usage quota. Please try again." }),
+        JSON.stringify({ error: "DAILY_CAPACITY_REACHED", message: "Daily AI capacity reached. Please try again tomorrow." }),
         { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
-    const usageResult = usageData?.[0] || usageData;
-    if (usageResult && usageResult.allowed === false) {
-      return new Response(
-        JSON.stringify({
-          error: "LIMIT_REACHED",
-          plan: usageResult.user_plan || "free",
-          monthlyLimit: MONTHLY_FREE_LIMIT,
-          currentUsage: usageResult.current_usage
-        }),
-        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
+    // 3. Per-user monthly limit check + execution with single-refund guarantee on failure
+    let charged = false;
+    let succeeded = false;
 
-    // 3. Smart Routing & Provider Selection
-    const today = new Date().toISOString().split("T")[0];
-    const isTech = isTechnicalTranscript(transcript);
-    const wordCount = transcript.split(/\s+/).length;
-
-    // Prefer Gemini for code/technical or long chats; Groq for casual/short chats
-    let preferredProvider: "gemini" | "groq" = isTech ? "gemini" : (GROQ_API_KEY ? "groq" : "gemini");
-    let fallbackProvider: "gemini" | "groq" = preferredProvider === "gemini" ? "groq" : "gemini";
-    console.log(`🧠 [Router] ${wordCount} words (${isTech ? "technical code" : "conversational"}) ➔ Primary: ${preferredProvider}, Fallback: ${fallbackProvider}`);
-
-    // Soft daily cap increment
-    const recordDailyUsage = (provider: string) => {
-      supabaseAdmin.rpc("increment_provider_daily", { p_provider: provider, p_date: today }).catch(() => {});
-    };
-
-    // 4. Execution Engine with Comprehensive Cross-Provider Chains
-    let resultCapsule: any = null;
-    let servedBy: string = preferredProvider;
-
-    // Step A: Try Primary Provider Chain
     try {
-      if (preferredProvider === "gemini" && GEMINI_API_KEY) {
-        const res = await callGemini(transcript);
-        resultCapsule = res.capsule;
-        servedBy = `gemini (${res.modelUsed})`;
-        recordDailyUsage("gemini");
-      } else if (preferredProvider === "groq" && GROQ_API_KEY) {
-        const res = await callGroq(transcript);
-        resultCapsule = res.capsule;
-        servedBy = `groq (${res.modelUsed})`;
-        recordDailyUsage("groq");
-      }
-    } catch (primaryErr: any) {
-      console.warn(`💥 [Router] Primary provider (${preferredProvider}) failed all models: ${primaryErr.message}`);
-    }
+      const { data: usageData, error: usageErr } = await supabaseAdmin.rpc("check_and_increment_usage", {
+        target_user_id: user.id,
+        max_limit: MONTHLY_FREE_LIMIT
+      });
 
-    // Step B: Try Alternative Provider Chain if primary failed
-    if (!resultCapsule) {
-      console.log(`🔄 [Failover] Engaging alternative provider: ${fallbackProvider}...`);
+      if (usageErr) {
+        console.error("[Quota] RPC check_and_increment_usage error:", usageErr.message);
+        return new Response(
+          JSON.stringify({ error: "SERVICE_UNAVAILABLE", message: "Unable to verify usage quota. Please try again." }),
+          { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const usageResult = usageData?.[0] || usageData;
+      if (usageResult && usageResult.allowed === false) {
+        return new Response(
+          JSON.stringify({
+            error: "LIMIT_REACHED",
+            plan: usageResult.user_plan || "free",
+            monthlyLimit: MONTHLY_FREE_LIMIT,
+            currentUsage: usageResult.current_usage
+          }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      charged = true;
+
+      // 4. Smart Routing & Provider Selection
+      const isTech = isTechnicalTranscript(transcript);
+      const wordCount = transcript.split(/\s+/).length;
+      let preferredProvider: "gemini" | "groq" = isTech ? "gemini" : (groqAllowed ? "groq" : "gemini");
+      if (preferredProvider === "gemini" && !geminiAllowed) preferredProvider = "groq";
+      if (preferredProvider === "groq" && !groqAllowed) preferredProvider = "gemini";
+      const fallbackProvider: "gemini" | "groq" = preferredProvider === "gemini" ? "groq" : "gemini";
+      console.log(`🧠 [Router] ${wordCount} words (${isTech ? "technical" : "conversational"}) -> Primary: ${preferredProvider}, Fallback: ${fallbackProvider}`);
+
+      const recordDailyUsage = (provider: string) => {
+        supabaseAdmin.rpc("increment_provider_daily", { p_provider: provider, p_date: today }).catch(() => {});
+      };
+
+      let resultCapsule: any = null;
+      let servedBy: string = preferredProvider;
+
+      // Step A: Primary provider (capped at ~20s of the 33s overall deadline)
+      const primaryDeadlineMs = Math.min(overallDeadlineMs, Date.now() + PRIMARY_BUDGET_MS);
       try {
-        if (fallbackProvider === "gemini" && GEMINI_API_KEY) {
-          const res = await callGemini(transcript);
+        if (preferredProvider === "gemini" && geminiAllowed) {
+          const res = await callGemini(transcript, primaryDeadlineMs, requestStartMs);
           resultCapsule = res.capsule;
           servedBy = `gemini (${res.modelUsed})`;
           recordDailyUsage("gemini");
-        } else if (fallbackProvider === "groq" && GROQ_API_KEY) {
-          const res = await callGroq(transcript);
+        } else if (preferredProvider === "groq" && groqAllowed) {
+          const res = await callGroq(transcript, primaryDeadlineMs, requestStartMs);
           resultCapsule = res.capsule;
           servedBy = `groq (${res.modelUsed})`;
           recordDailyUsage("groq");
         }
-      } catch (fallbackErr: any) {
-        console.warn(`💥 [Failover] Alternative provider (${fallbackProvider}) also failed all models: ${fallbackErr.message}`);
+      } catch (primaryErr: any) {
+        console.warn(`💥 [Router] Primary (${preferredProvider}) failed: ${primaryErr.message}`);
       }
-    }
 
-    // Step C: Ultimate Safety Net — Try Gemini one last time if it hasn't succeeded
-    if (!resultCapsule && GEMINI_API_KEY) {
-      console.log(`🛡️ [Last Resort] Triggering ultimate safety pass on Gemini baseline models...`);
-      for (const baselineModel of ["gemini-1.5-flash", "gemini-2.5-flash", "gemini-2.0-flash"]) {
-        try {
-          console.log(`🚑 [Last Resort] Attempting baseline Gemini model "${baselineModel}"...`);
-          resultCapsule = await callGeminiWithModel(transcript, baselineModel);
-          servedBy = `gemini (${baselineModel})`;
-          recordDailyUsage("gemini");
-          console.log(`✨ [Last Resort] Baseline Gemini model "${baselineModel}" succeeded!`);
-          break;
-        } catch (e: any) {
-          console.warn(`⚠️ [Last Resort] Baseline "${baselineModel}" failed: ${e.message}`);
+      // Step B: Fallback provider (uses remaining overall deadline, minimum 3s)
+      const remainingForFallback = overallDeadlineMs - Date.now();
+      if (!resultCapsule && remainingForFallback >= 3000) {
+        const fallbackAllowed = fallbackProvider === "gemini" ? geminiAllowed : groqAllowed;
+        if (fallbackAllowed) {
+          console.log(`🔄 [Failover] Engaging ${fallbackProvider} with remaining=${remainingForFallback}ms...`);
+          try {
+            if (fallbackProvider === "gemini") {
+              const res = await callGemini(transcript, overallDeadlineMs, requestStartMs);
+              resultCapsule = res.capsule;
+              servedBy = `gemini (${res.modelUsed})`;
+              recordDailyUsage("gemini");
+            } else {
+              const res = await callGroq(transcript, overallDeadlineMs, requestStartMs);
+              resultCapsule = res.capsule;
+              servedBy = `groq (${res.modelUsed})`;
+              recordDailyUsage("groq");
+            }
+          } catch (fallbackErr: any) {
+            console.warn(`💥 [Failover] Alternative (${fallbackProvider}) failed: ${fallbackErr.message}`);
+          }
         }
+      } else if (!resultCapsule) {
+        console.warn(`⏱️ [Timing] Skipping fallback: remaining=${remainingForFallback}ms (<3000ms)`);
       }
-    }
 
-    // Step D: Ultimate Safety Net — Try Groq baseline if still null
-    if (!resultCapsule && GROQ_API_KEY) {
-      console.log(`🛡️ [Last Resort] Triggering ultimate safety pass on Groq baseline models...`);
-      for (const baselineModel of ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"]) {
-        try {
-          console.log(`🚑 [Last Resort] Attempting baseline Groq model "${baselineModel}"...`);
-          resultCapsule = await callGroqWithModel(transcript, baselineModel);
-          servedBy = `groq (${baselineModel})`;
-          recordDailyUsage("groq");
-          console.log(`✨ [Last Resort] Baseline Groq model "${baselineModel}" succeeded!`);
-          break;
-        } catch (e: any) {
-          console.warn(`⚠️ [Last Resort] Baseline Groq "${baselineModel}" failed: ${e.message}`);
-        }
+      if (!resultCapsule) {
+        console.error(`🪦 [Fatal] All providers exhausted. elapsed=${Date.now() - requestStartMs}ms`);
+        return new Response(
+          JSON.stringify({ error: "SERVICE_UNAVAILABLE", message: "AI compression providers temporarily unavailable" }),
+          { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
       }
-    }
 
-    if (!resultCapsule) {
-      console.error("🪦 [Fatal] All models and providers exhausted.");
+      succeeded = true;
+      console.log(`🏆 [Success] Compressed! servedBy=${servedBy} elapsed=${Date.now() - requestStartMs}ms`);
       return new Response(
-        JSON.stringify({ error: "SERVICE_UNAVAILABLE", message: "AI compression providers temporarily unavailable" }),
-        { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        JSON.stringify({
+          success: true,
+          capsule: resultCapsule,
+          servedBy
+        }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
+    } finally {
+      if (charged && !succeeded) {
+        try {
+          await supabaseAdmin.rpc("refund_user_usage", { target_user_id: user.id });
+          console.log(`↩️ [Quota] Refunded 1 usage unit for user ${user.id}`);
+        } catch (refundErr: any) {
+          console.error("↩️ [Quota] Refund failed:", refundErr?.message || refundErr);
+        }
+      }
     }
-
-    // 5. Return success
-    console.log(`🏆 [Success] Capsule compressed successfully! Served by: ${servedBy}`);
-    return new Response(
-      JSON.stringify({
-        success: true,
-        capsule: resultCapsule,
-        servedBy
-      }),
-      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
-
   } catch (err: any) {
     console.error("💣 [Fatal] Unexpected error:", err.message);
     return new Response(
