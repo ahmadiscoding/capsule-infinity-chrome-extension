@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.3.3] - 2026-12-06
+### Changed
+* Improved reliability and data safety for sync and large attachments.
+
 ## [1.0.3.2] - 2026-12-05
 ### Changed
 * AI compression now requires an active signed-in session; signed-out captures fall back to the local compressor.
