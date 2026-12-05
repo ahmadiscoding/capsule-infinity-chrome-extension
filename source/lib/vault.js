@@ -5,7 +5,7 @@
 
 const CapsuleVault = {
   DB_NAME: 'capsule_vault',
-  DB_VERSION: 1,
+  DB_VERSION: 2,
   _db: null,
 
   open() {
@@ -17,8 +17,14 @@ const CapsuleVault = {
       const req = indexedDB.open(this.DB_NAME, this.DB_VERSION);
       req.onupgradeneeded = (event) => {
         const db = event.target.result;
+        let resStore;
         if (!db.objectStoreNames.contains('resources')) {
-          db.createObjectStore('resources', { keyPath: 'hash' });
+          resStore = db.createObjectStore('resources', { keyPath: 'hash' });
+        } else {
+          resStore = event.target.transaction.objectStore('resources');
+        }
+        if (!resStore.indexNames.contains('byNameSize')) {
+          resStore.createIndex('byNameSize', ['name', 'size'], { unique: false });
         }
         if (!db.objectStoreNames.contains('chunks')) {
           const chunkStore = db.createObjectStore('chunks', { keyPath: ['hash', 'index'] });
@@ -56,7 +62,7 @@ const CapsuleVault = {
     });
   },
 
-  async putResource({ hash, name, type, mime, size, blob, readable, addedAt }) {
+  async putResource({ hash, name, type, mime, size, blob, readable, addedAt, tokens }) {
     if (!hash) throw new Error('putResource requires hash');
     const db = await this.open();
     const tx = db.transaction(['resources'], 'readwrite');
@@ -71,6 +77,7 @@ const CapsuleVault = {
         size: size || (blob ? blob.size : 0) || 0,
         blob: blob || null,
         readable: !!readable,
+        tokens: tokens || 0,
         addedAt: addedAt || Date.now()
       });
     }
@@ -84,6 +91,17 @@ const CapsuleVault = {
     const res = await this._reqToPromise(tx.objectStore('resources').get(hash));
     await this._txComplete(tx);
     return res || null;
+  },
+
+  async findByNameSize(name, size) {
+    const db = await this.open();
+    const tx = db.transaction(['resources'], 'readonly');
+    const idx = tx.objectStore('resources').index('byNameSize');
+    const res = await this._reqToPromise(idx.get([name, size]));
+    await this._txComplete(tx);
+    if (!res) return null;
+    const { blob: _omitted, ...meta } = res;
+    return meta;
   },
 
   async hasResource(hash) {

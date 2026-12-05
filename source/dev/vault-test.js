@@ -27,6 +27,11 @@
     });
     log(deduped === false, `putResource() dedupe no-op=${deduped}`);
 
+    const foundMeta = await CapsuleVault.findByNameSize('test-1mb.txt', blob.size);
+    log(foundMeta && foundMeta.hash === hash && !('blob' in foundMeta), 'findByNameSize() returns record without blob');
+    const notFound = await CapsuleVault.findByNameSize('missing.txt', 123);
+    log(notFound === null, 'findByNameSize() returns null for missing file');
+
     const got = await CapsuleVault.getResource(hash);
     log(got && got.hash === hash && got.blob && got.blob.size === blob.size && !got.text, 'getResource() returns blob without text field');
 
