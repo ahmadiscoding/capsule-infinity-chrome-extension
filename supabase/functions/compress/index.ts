@@ -191,6 +191,7 @@ Output ONLY valid JSON matching this schema, nothing else:
 
 CRITICAL Rules:
 - ONLY include information that appears verbatim or is directly stated in the transcript. Do NOT add context, background knowledge, or assumptions.
+- If the transcript contains "[... Middle of conversation omitted for length ...]", do NOT guess or fabricate what occurred in the omitted middle; ensure "status" and "next_steps" reflect the end of the transcript.
 - "status": Set to "Completed" if all requested tasks were finalized and confirmed done. Otherwise, set to "In Progress".
 - "decisions": Array of objects. Each object must have "text" and "state" ("decided", "proposed", or "rejected"). If no decisions were made, return an empty array [].
 - "next_steps": Array of strings outlining remaining work or where the chat left off. If no next steps remain, return an empty array [].
