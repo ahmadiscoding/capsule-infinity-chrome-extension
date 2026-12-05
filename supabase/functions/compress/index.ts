@@ -13,7 +13,7 @@ const GROQ_API_KEY = Deno.env.get("GROQ_API_KEY") || "";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY") || "";
-const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || Deno.env.get("SUPABASE_ANON_KEY") || "";
+const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 
 const MONTHLY_FREE_LIMIT = 20;
 const GEMINI_DAILY_CAP = 500;
@@ -419,6 +419,14 @@ serve(async (req: Request) => {
       return new Response(
         JSON.stringify({ error: "UNAUTHORIZED", message: "Missing authorization token" }),
         { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+      console.error("🔒 [Config] Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
+      return new Response(
+        JSON.stringify({ error: "SERVICE_UNAVAILABLE", message: "Server configuration error" }),
+        { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
