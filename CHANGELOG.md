@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.3.2] - 2026-12-05
+### Changed
+* AI compression now requires an active signed-in session; signed-out captures fall back to the local compressor.
+* Added a once-per-day dismissible sign-in prompt when capturing while signed out or with an expired session.
+* Updated the in-product data notice and consent text to reflect signed-in-only AI compression.
+
 ## [1.0.3.1] - 2026-10-29
 ### Fixed
 * Balanced Head + Tail slicing helper (`getBalancedTranscript`) up to 40,000 characters preserving initial prompt objectives and latest code/decision state.

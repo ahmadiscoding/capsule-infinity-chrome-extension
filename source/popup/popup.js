@@ -147,7 +147,7 @@ console.warn = function(...args) {
             </div>
             <div>
               <strong style="color:#ffffff;display:block;margin-bottom:2px;">• Who receives it:</strong>
-              <span>Our backend server and AI service providers (Google Gemini and Groq) process your conversation text under their respective privacy policies and terms to generate structured summaries—even when not signed in. If you sign in, our cloud provider (Supabase) securely syncs your capsules, folders, and profile.</span>
+              <span>Our backend server and AI service providers (Google Gemini and Groq) process your conversation text under their respective privacy policies and terms to generate structured summaries when you are signed in (signed-out captures are processed locally on your device). When signed in, our cloud provider (Supabase) securely syncs your capsules, folders, and profile.</span>
             </div>
             <div>
               <strong style="color:#ffffff;display:block;margin-bottom:2px;">• Your privacy:</strong>
