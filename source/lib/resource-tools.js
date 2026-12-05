@@ -1,0 +1,358 @@
+// ============================================
+// Capsule Infinity - Resource Tools (Pure JS)
+// Chunking, Outline, BM25 Search, Layer 1 Pack
+// ============================================
+
+const CapsuleResourceTools = {
+  MAX_FILE_BYTES: 10 * 1024 * 1024, // Placeholder 10 MB cap until spike tuning
+  CHARS_PER_TOKEN: 4, // Rough estimate (~4 chars per token)
+
+  STOPWORDS: new Set([
+    'a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'by', 'for', 'from',
+    'had', 'has', 'have', 'he', 'her', 'his', 'in', 'is', 'it', 'its',
+    'of', 'on', 'or', 'our', 'she', 'that', 'the', 'their', 'them', 'then',
+    'there', 'these', 'they', 'this', 'to', 'was', 'we', 'were', 'what',
+    'when', 'where', 'which', 'who', 'will', 'with', 'you', 'your'
+  ]),
+
+  EXT_GROUPS: {
+    markdown: new Set(['md', 'markdown', 'mdx']),
+    text: new Set(['txt', 'log', 'csv', 'tsv', 'ini', 'cfg', 'conf', 'env', 'rtf']),
+    code: new Set([
+      'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'java', 'go', 'rs',
+      'c', 'cpp', 'cc', 'h', 'hpp', 'cs', 'rb', 'php', 'swift', 'kt',
+      'scala', 'sh', 'bash', 'zsh', 'ps1', 'sql', 'html', 'htm', 'css',
+      'scss', 'less', 'json', 'jsonc', 'yaml', 'yml', 'toml', 'xml', 'svg'
+    ]),
+    pdf: new Set(['pdf']),
+    image: new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif'])
+  },
+
+  classifyFile(name = '', mime = '') {
+    const base = String(name || '').trim().toLowerCase();
+    const dotIdx = base.lastIndexOf('.');
+    const ext = dotIdx > 0 ? base.slice(dotIdx + 1) : '';
+
+    if (ext) {
+      if (this.EXT_GROUPS.markdown.has(ext)) return 'markdown';
+      if (this.EXT_GROUPS.code.has(ext)) return 'code';
+      if (this.EXT_GROUPS.text.has(ext)) return 'text';
+      if (this.EXT_GROUPS.pdf.has(ext)) return 'pdf';
+      if (this.EXT_GROUPS.image.has(ext)) return 'image';
+    }
+
+    const m = String(mime || '').toLowerCase();
+    if (m === 'application/pdf') return 'pdf';
+    if (m.startsWith('image/')) return 'image';
+    if (m === 'text/markdown' || m === 'text/x-markdown') return 'markdown';
+    if (m === 'application/json' || m.includes('javascript') || m.includes('typescript') || m.includes('xml')) return 'code';
+    if (m.startsWith('text/')) return 'text';
+    return 'unsupported';
+  },
+
+  estimateTokens(text) {
+    if (!text) return 0;
+    return Math.ceil(String(text).length / this.CHARS_PER_TOKEN);
+  },
+
+  tokenize(text) {
+    if (!text) return [];
+    const raw = String(text).toLowerCase().match(/[\p{L}\p{N}_]+/gu) || [];
+    return raw.filter((t) => t.length >= 2 && !this.STOPWORDS.has(t));
+  },
+
+  normalizeQuery(text) {
+    const tokens = this.tokenize(text);
+    if (tokens.length === 0) return '';
+    return Array.from(new Set(tokens)).sort().join(' ');
+  },
+
+  splitIntoChunks(text, { maxChars = 2000, overlapChars = 200, fileType = 'text' } = {}) {
+    if (typeof text !== 'string' || text.length === 0) return [];
+    const lines = text.split(/\r?\n/);
+    const chunks = [];
+    let startIdx = 0;
+
+    while (startIdx < lines.length) {
+      let endIdx = startIdx;
+      let charLen = 0;
+      let bestBreak = -1;
+
+      while (endIdx < lines.length) {
+        const line = lines[endIdx];
+        const added = (endIdx === startIdx ? 0 : 1) + line.length;
+        if (endIdx > startIdx && charLen + added > maxChars) {
+          break;
+        }
+        if (endIdx > startIdx && charLen >= maxChars * 0.5) {
+          if (fileType === 'markdown' && /^#{1,6}\s+/.test(line)) {
+            bestBreak = endIdx - 1;
+          } else if (fileType === 'code' && /^\s*$/.test(line)) {
+            bestBreak = endIdx;
+          }
+        }
+        charLen += added;
+        endIdx++;
+      }
+
+      let actualEnd = endIdx - 1;
+      if (bestBreak >= startIdx && endIdx < lines.length) {
+        actualEnd = bestBreak;
+      }
+      if (actualEnd < startIdx) actualEnd = startIdx;
+
+      const startLine = startIdx + 1;
+      const endLine = actualEnd + 1;
+      chunks.push({
+        index: chunks.length,
+        startLine,
+        endLine,
+        ref: `L${startLine}-${endLine}`,
+        text: lines.slice(startIdx, actualEnd + 1).join('\n')
+      });
+
+      if (actualEnd >= lines.length - 1) break;
+
+      let nextStart = actualEnd + 1;
+      if (overlapChars > 0) {
+        let overlapLen = 0;
+        let backIdx = actualEnd;
+        while (backIdx > startIdx) {
+          const candidateLen = overlapLen + lines[backIdx].length + 1;
+          if (candidateLen > overlapChars) break;
+          overlapLen = candidateLen;
+          nextStart = backIdx;
+          backIdx--;
+        }
+        if (nextStart <= startIdx) nextStart = actualEnd + 1;
+      }
+      startIdx = nextStart;
+    }
+
+    return chunks;
+  },
+
+  buildOutline(text, fileType = 'text') {
+    if (!text) return [];
+    const lines = String(text).split(/\r?\n/);
+    const outline = [];
+    const MAX_ENTRIES = 40;
+
+    if (fileType === 'markdown') {
+      for (let i = 0; i < lines.length && outline.length < MAX_ENTRIES; i++) {
+        const m = lines[i].match(/^(#{1,6})\s+(.+)$/);
+        if (m) {
+          outline.push({ level: m[1].length, title: m[2].trim(), line: i + 1 });
+        }
+      }
+      return outline;
+    }
+
+    if (fileType === 'code') {
+      const codeRe = /^\s*(?:export\s+)?(?:async\s+)?(?:function\s+([A-Za-z0-9_$]+)|class\s+([A-Za-z0-9_$]+)|def\s+([A-Za-z0-9_]+)|func\s+(?:\([^)]*\)\s*)?([A-Za-z0-9_]+)|(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)|interface\s+([A-Za-z0-9_$]+)|struct\s+([A-Za-z0-9_]+)|(?:const|let|var)\s+([A-Za-z0-9_$]+)\s*=\s*(?:async\s+)?(?:function|\([^)]*\)\s*=>))/;
+      for (let i = 0; i < lines.length && outline.length < MAX_ENTRIES; i++) {
+        const m = lines[i].match(codeRe);
+        if (m) {
+          const name = m.slice(1).find(Boolean);
+          if (name) outline.push({ level: 1, title: name, line: i + 1 });
+        }
+      }
+      return outline;
+    }
+
+    let prevBlank = true;
+    for (let i = 0; i < lines.length && outline.length < MAX_ENTRIES; i++) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) {
+        prevBlank = true;
+      } else if (prevBlank) {
+        outline.push({ level: 1, title: trimmed.slice(0, 100), line: i + 1 });
+        prevBlank = false;
+      }
+    }
+    return outline;
+  },
+
+  bm25Build(chunks) {
+    const docs = (chunks || []).map((c, i) => {
+      const tokens = this.tokenize(c.text || '');
+      const tf = new Map();
+      for (const t of tokens) {
+        tf.set(t, (tf.get(t) || 0) + 1);
+      }
+      return { chunkIndex: typeof c.index === 'number' ? c.index : i, len: tokens.length, tf };
+    });
+    const N = docs.length;
+    const avgdl = N > 0 ? docs.reduce((s, d) => s + d.len, 0) / N : 0;
+    const df = new Map();
+    for (const d of docs) {
+      for (const term of d.tf.keys()) {
+        df.set(term, (df.get(term) || 0) + 1);
+      }
+    }
+    return { N, avgdl, df, docs };
+  },
+
+  bm25Search(index, normalizedQuery, k = 6) {
+    if (!index || !index.N || !normalizedQuery) return [];
+    const terms = Array.from(new Set(this.tokenize(normalizedQuery)));
+    if (terms.length === 0) return [];
+    const k1 = 1.5;
+    const b = 0.75;
+    const results = [];
+
+    for (const doc of index.docs) {
+      if (doc.len === 0) continue;
+      let score = 0;
+      for (const term of terms) {
+        const tf = doc.tf.get(term) || 0;
+        if (tf === 0) continue;
+        const df = index.df.get(term) || 0;
+        const idf = Math.log((index.N - df + 0.5) / (df + 0.5) + 1);
+        const denom = tf + k1 * (1 - b + b * (doc.len / (index.avgdl || 1)));
+        score += idf * ((tf * (k1 + 1)) / denom);
+      }
+      if (score > 0) {
+        results.push({ chunkIndex: doc.chunkIndex, score });
+      }
+    }
+
+    results.sort((a, bRes) => (bRes.score - a.score) || (a.chunkIndex - bRes.chunkIndex));
+    return results.slice(0, k);
+  },
+
+  async sha256Hex(stringOrArrayBuffer) {
+    let cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : null;
+    if (!cryptoObj?.subtle && typeof require === 'function') {
+      cryptoObj = require('crypto').webcrypto;
+    }
+    if (!cryptoObj?.subtle) throw new Error('WebCrypto subtle is unavailable');
+
+    let bytes;
+    if (typeof stringOrArrayBuffer === 'string') {
+      bytes = new TextEncoder().encode(stringOrArrayBuffer);
+    } else if (stringOrArrayBuffer instanceof ArrayBuffer) {
+      bytes = new Uint8Array(stringOrArrayBuffer);
+    } else if (ArrayBuffer.isView(stringOrArrayBuffer)) {
+      bytes = new Uint8Array(stringOrArrayBuffer.buffer, stringOrArrayBuffer.byteOffset, stringOrArrayBuffer.byteLength);
+    } else {
+      throw new Error('sha256Hex expects a string or ArrayBuffer');
+    }
+
+    const digest = await cryptoObj.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  },
+
+  buildLayer1Pack({ files = [], query = '', tokenBudget = 2000, maxChunksPerFile = 6 } = {}) {
+    const GROUNDING = 'Use only the excerpts below. Cite as [file:ref]. If the answer is not in them, say so.';
+    const normQuery = this.normalizeQuery(query);
+    const skipped = [];
+    const fileStates = [];
+
+    for (const file of files) {
+      if (!file || !file.readable || typeof file.text !== 'string' || file.text.length === 0) {
+        skipped.push({
+          file: file?.name || 'unknown',
+          reason: file?.reason || (file?.readable === false ? 'Contents not available' : 'Empty or unreadable')
+        });
+        continue;
+      }
+      const fileType = file.type || this.classifyFile(file.name);
+      const chunks = this.splitIntoChunks(file.text, { fileType });
+      const outline = this.buildOutline(file.text, fileType).slice(0, 15);
+      let selected = [];
+      if (normQuery) {
+        const idx = this.bm25Build(chunks);
+        const hits = this.bm25Search(idx, normQuery, maxChunksPerFile);
+        selected = hits.map((h) => ({ chunk: chunks[h.chunkIndex], score: h.score })).filter((x) => x.chunk);
+      }
+      if (selected.length === 0) {
+        selected = chunks.slice(0, maxChunksPerFile).map((c, i) => ({ chunk: c, score: maxChunksPerFile - i }));
+      }
+      fileStates.push({ name: file.name, outline, selected });
+    }
+
+    const render = (includeOutline = true) => {
+      const parts = [GROUNDING];
+      const includedChunks = [];
+      for (const fsState of fileStates) {
+        const sec = [`### ${fsState.name}`];
+        if (includeOutline && fsState.outline.length > 0) {
+          sec.push('Outline:');
+          for (const o of fsState.outline) {
+            sec.push(`- L${o.line}: ${o.title}`);
+          }
+        }
+        for (const item of fsState.selected) {
+          sec.push(`[${fsState.name}:${item.chunk.ref}]\n${item.chunk.text}`);
+          includedChunks.push({ file: fsState.name, ref: item.chunk.ref });
+        }
+        parts.push(sec.join('\n\n'));
+      }
+      if (skipped.length > 0) {
+        const unSec = ['## Files not readable', ...skipped.map((s) => `- ${s.file}: ${s.reason}`)];
+        parts.push(unSec.join('\n'));
+      }
+      const markdown = parts.join('\n\n');
+      return { markdown, tokens: this.estimateTokens(markdown), includedChunks };
+    };
+
+    let truncated = false;
+    let current = render(true);
+
+    // 1. Drop lowest-scoring chunks first until within tokenBudget
+    while (current.tokens > tokenBudget) {
+      let lowestFile = null;
+      let lowestIdx = -1;
+      let lowestScore = Infinity;
+      for (const fsState of fileStates) {
+        for (let i = 0; i < fsState.selected.length; i++) {
+          if (fsState.selected[i].score < lowestScore) {
+            lowestScore = fsState.selected[i].score;
+            lowestFile = fsState;
+            lowestIdx = i;
+          }
+        }
+      }
+      if (!lowestFile || lowestIdx === -1) break;
+      lowestFile.selected.splice(lowestIdx, 1);
+      truncated = true;
+      current = render(true);
+    }
+
+    // 2. Shorten outlines if still over budget
+    while (current.tokens > tokenBudget) {
+      let shortened = false;
+      for (const fsState of fileStates) {
+        if (fsState.outline.length > 0) {
+          fsState.outline.pop();
+          shortened = true;
+          truncated = true;
+          break;
+        }
+      }
+      if (!shortened) break;
+      current = render(true);
+    }
+
+    // 3. Hard character cap guarantee if even minimum headers exceed tokenBudget
+    if (current.tokens > tokenBudget) {
+      const maxChars = Math.max(0, tokenBudget * this.CHARS_PER_TOKEN);
+      current.markdown = current.markdown.slice(0, maxChars);
+      current.tokens = this.estimateTokens(current.markdown);
+      truncated = true;
+    }
+
+    return {
+      markdown: current.markdown,
+      tokens: current.tokens,
+      includedChunks: current.includedChunks,
+      skipped,
+      truncated
+    };
+  }
+};
+
+if (typeof window !== 'undefined') window.CapsuleResourceTools = CapsuleResourceTools;
+if (typeof self !== 'undefined') self.CapsuleResourceTools = CapsuleResourceTools;
+if (typeof module !== 'undefined' && module.exports) module.exports = CapsuleResourceTools;

@@ -1,0 +1,95 @@
+const assert = require('assert');
+const RT = require('../lib/resource-tools.js');
+
+let passed = 0;
+let failed = 0;
+
+async function runTest(name, fn) {
+  try {
+    await fn();
+    console.log(`PASS: ${name}`);
+    passed++;
+  } catch (err) {
+    console.error(`FAIL: ${name} -> ${err.message}`);
+    failed++;
+  }
+}
+
+(async () => {
+  await runTest('normalizeQuery is deterministic and order-insensitive', () => {
+    const q1 = RT.normalizeQuery('The Quick Brown Fox and the fox!');
+    const q2 = RT.normalizeQuery('fox brown quick');
+    assert.strictEqual(q1, 'brown fox quick');
+    assert.strictEqual(q1, q2);
+  });
+
+  await runTest('chunk boundaries never lose or duplicate content (zero overlap) and cover all lines (with overlap)', () => {
+    const lines = Array.from({ length: 120 }, (_, i) => `Line ${i + 1}: sample content value=${i * 7}`);
+    const text = lines.join('\n');
+    const disjoint = RT.splitIntoChunks(text, { maxChars: 300, overlapChars: 0, fileType: 'text' });
+    assert.strictEqual(disjoint.map((c) => c.text).join('\n'), text);
+
+    const overlapped = RT.splitIntoChunks(text, { maxChars: 300, overlapChars: 80, fileType: 'text' });
+    const covered = new Set();
+    for (const c of overlapped) {
+      for (let ln = c.startLine; ln <= c.endLine; ln++) covered.add(ln);
+    }
+    assert.strictEqual(covered.size, lines.length);
+  });
+
+  await runTest('BM25 ranks relevant chunk first and excludes zero-score chunks', () => {
+    const chunks = [
+      { index: 0, text: 'alpha beta gamma delta' },
+      { index: 1, text: 'indexeddb storage vault quota indexeddb' },
+      { index: 2, text: 'unrelated cooking recipe pasta' }
+    ];
+    const idx = RT.bm25Build(chunks);
+    const hits = RT.bm25Search(idx, RT.normalizeQuery('indexeddb vault'), 5);
+    assert.strictEqual(hits.length, 1);
+    assert.strictEqual(hits[0].chunkIndex, 1);
+  });
+
+  await runTest('buildLayer1Pack enforces tokenBudget and valid citations on 50 KB document', () => {
+    const bigLines = Array.from({ length: 1000 }, (_, i) => `Section ${i}: The authentication token rotation policy requires key=${i}.`);
+    const doc50k = bigLines.join('\n');
+    assert.ok(doc50k.length > 50000);
+    const allChunks = RT.splitIntoChunks(doc50k, { fileType: 'text' });
+    const validRefs = new Set(allChunks.map((c) => c.ref));
+
+    for (const budget of [200, 500, 2000]) {
+      const pack = RT.buildLayer1Pack({
+        files: [{ name: 'policy.txt', type: 'text', hash: 'abc', readable: true, text: doc50k }],
+        query: 'authentication token rotation',
+        tokenBudget: budget
+      });
+      assert.ok(pack.tokens <= budget, `Expected tokens ${pack.tokens} <= ${budget}`);
+      assert.strictEqual(RT.estimateTokens(pack.markdown), pack.tokens);
+      for (const ic of pack.includedChunks) {
+        assert.ok(validRefs.has(ic.ref), `Invalid ref ${ic.ref}`);
+      }
+    }
+  });
+
+  await runTest('unreadable files appear only in Files not readable and are not summarized', () => {
+    const pack = RT.buildLayer1Pack({
+      files: [
+        { name: 'secret.pdf', type: 'pdf', hash: 'h1', readable: false, reason: 'Contents unavailable' },
+        { name: 'notes.md', type: 'markdown', hash: 'h2', readable: true, text: '# Title\nHello world' }
+      ],
+      query: 'secret',
+      tokenBudget: 1000
+    });
+    assert.strictEqual(pack.skipped.length, 1);
+    assert.strictEqual(pack.skipped[0].file, 'secret.pdf');
+    assert.ok(pack.markdown.includes('## Files not readable'));
+    assert.ok(!pack.includedChunks.some((c) => c.file === 'secret.pdf'));
+  });
+
+  await runTest('sha256Hex matches known digest for abc', async () => {
+    const hex = await RT.sha256Hex('abc');
+    assert.strictEqual(hex, 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  });
+
+  console.log(`\nSummary: ${passed} passed, ${failed} failed`);
+  if (failed > 0) process.exit(1);
+})();
