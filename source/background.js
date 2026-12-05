@@ -122,6 +122,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const capsule = {
         ...transfer.metadata,
         content: fullContent,
+        rawTranscript: transfer.metadata.rawTranscript || '',
+        attachments: transfer.metadata.attachments || [],
         id: uuid,
         metadata: {
           createdAt: Date.now(),
@@ -161,6 +163,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 title: capsule.title || 'Untitled',
                 content: JSON.stringify({
                   content: capsule.content || '',
+                  rawTranscript: capsule.rawTranscript || '',
+                  attachments: capsule.attachments || [],
                   platform: capsule.platform || 'unknown',
                   sourceUrl: capsule.sourceUrl || '',
                   folderId: capsule.folderId || 'default',
@@ -479,12 +483,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             }
           }
 
+          if (!accessToken) {
+            console.log('[Background AI Compression] No user token found. Returning NOT_LOGGED_IN.');
+            sendResponse({ error: 'NOT_LOGGED_IN' });
+            return;
+          }
+
           // Helper: make the actual Edge Function call with a given access_token
           async function callEdgeFunction(tokenToUse) {
             const { url, key } = await SupabaseClient.getConfig();
             const cleanUrl = SupabaseClient.fixUrlTypo(url);
             const functionUrl = `${cleanUrl}/functions/v1/compress`;
-            const effectiveToken = tokenToUse || key;
             console.log('[Background AI Compression] Calling Edge Function:', functionUrl);
             console.log('[Background AI Compression] Transcript length:', message.transcript?.length);
 
@@ -500,7 +509,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 headers: {
                   "Content-Type": "application/json",
                   "apikey": key,
-                  "Authorization": `Bearer ${effectiveToken}`
+                  "Authorization": `Bearer ${tokenToUse}`
                 },
                 body: JSON.stringify({ 
                   transcript: message.transcript,
@@ -520,17 +529,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           // First attempt
           let { response, result } = await callEdgeFunction(accessToken);
 
-          // Retry-once-on-401: try session refresh, stored authToken, or direct anon key
+          // Retry-once-on-401: try session refresh; if refresh or retry fails, return SESSION_EXPIRED
           if (response.status === 401) {
             console.warn('[Background AI Compression] Got 401 UNAUTHORIZED. Attempting session refresh and retry...');
             const refreshedSession = await SupabaseClient.forceRefreshSession();
             if (refreshedSession && refreshedSession.access_token) {
               console.log('[Background AI Compression] Session refreshed. Retrying Edge Function call...');
               ({ response, result } = await callEdgeFunction(refreshedSession.access_token));
+              if (response.status === 401) {
+                console.warn('[Background AI Compression] Retry after refresh still returned 401. Returning SESSION_EXPIRED.');
+                sendResponse({ error: 'SESSION_EXPIRED' });
+                return;
+              }
             } else {
-              const { key } = await SupabaseClient.getConfig();
-              console.log('[Background AI Compression] Retrying Edge Function with verified extension key...');
-              ({ response, result } = await callEdgeFunction(key));
+              console.warn('[Background AI Compression] Session refresh failed. Returning SESSION_EXPIRED.');
+              sendResponse({ error: 'SESSION_EXPIRED' });
+              return;
             }
           }
 

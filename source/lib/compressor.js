@@ -593,6 +593,66 @@ const CapsuleCompressor = {
   },
 
   /**
+   * Extract verbatim artifacts (filenames, function names, schemas, versions)
+   */
+  extractVerbatimArtifacts(text) {
+    if (!text) return [];
+    const artifacts = new Set();
+    // 1. Filenames with extensions
+    const fileRegex = /\b[a-zA-Z0-9_\-./]+\.(?:js|ts|jsx|tsx|json|html|css|py|rs|go|sql|md|sh|yml|yaml|svg|png)\b/gi;
+    let m;
+    while ((m = fileRegex.exec(text)) !== null) {
+      const match = m[0].replace(/^[./]+/, '').trim();
+      if (match.length > 2 && !match.startsWith('http')) artifacts.add(match);
+    }
+    // 2. Semantic version numbers
+    const verRegex = /\bv\d+\.\d+(?:\.\d+)?\b/gi;
+    while ((m = verRegex.exec(text)) !== null) {
+      artifacts.add(m[0]);
+    }
+    // 3. Code function/class signatures
+    const fnRegex = /\b(?:function|class|const|let|var)\s+([a-zA-Z0-9_$]+)\b/g;
+    while ((m = fnRegex.exec(text)) !== null) {
+      if (m[1] && m[1].length > 3) artifacts.add(m[1]);
+    }
+    return Array.from(artifacts).slice(0, 15);
+  },
+
+  /**
+   * Build enhanced capsule object adhering strictly to the upgraded schema (Bug #4)
+   */
+  buildEnhancedCapsule(entities, rawText, userGoal = '') {
+    const decisions = [];
+    const nextSteps = [];
+
+    entities.forEach(e => {
+      const val = Object.values(e.attributes || {})[0];
+      if (!val) return;
+      if (e.type === 'decision') {
+        decisions.push({ text: val, state: 'decided' });
+      } else if (e.type === 'recommendation') {
+        decisions.push({ text: val, state: 'proposed' });
+      } else if (e.type === 'todo' && e.id !== 'todo.conversation.goal') {
+        nextSteps.push(val);
+      } else if (e.type === 'bug') {
+        nextSteps.push(`Resolve issue: ${val}`);
+      }
+    });
+
+    const hasPendingTasks = nextSteps.length > 0;
+    const status = hasPendingTasks ? 'In Progress' : 'Completed';
+    const verbatimArtifacts = this.extractVerbatimArtifacts(rawText);
+
+    return {
+      status,
+      user_intent: userGoal || 'Execute tasks from previous session',
+      decisions,
+      next_steps: nextSteps,
+      verbatim_artifacts: verbatimArtifacts
+    };
+  },
+
+  /**
    * Convert raw messages into a structured payload
    */
   compressToJSON(rawInput, options = {}) {
@@ -613,14 +673,17 @@ const CapsuleCompressor = {
     const mutations = this.extractMutations(cleaned, firstUserMsg);
     const existingEntities = options.existingEntities || [];
     const updatedEntities = this.applyMutations(existingEntities, mutations);
+    const enhancedCapsule = this.buildEnhancedCapsule(updatedEntities, rawText, firstUserMsg);
 
     const rawTokens = this.estimateTokens(rawText);
-    const compressedText = JSON.stringify(updatedEntities, null, 2);
+    const combinedJson = [enhancedCapsule, ...updatedEntities];
+    const compressedText = JSON.stringify(combinedJson, null, 2);
     const compressedTokens = this.estimateTokens(compressedText);
     const savingsPercent = rawTokens > 0 ? Math.max(0, Math.round(((rawTokens - compressedTokens) / rawTokens) * 100)) : 0;
 
     return {
-      json: updatedEntities,
+      json: combinedJson,
+      enhancedCapsule,
       compressedContent: compressedText,
       rawContent: rawText,
       rawTokens,
@@ -769,10 +832,38 @@ const ContextComposer = {
   },
 
   compileMarkdown(entities, options = {}) {
-    const topics = this.clusterEntities(entities);
+    const rawEntities = Array.isArray(entities) ? entities.filter(e => e && e.type) : [];
+    const topics = this.clusterEntities(rawEntities);
     const capsuleTitle = options.title || 'Project Capsule';
 
     let markdown = `**CAPSULE: ${capsuleTitle}**\n\n`;
+
+    const allDecisions = [];
+    const allNextSteps = [];
+    rawEntities.forEach(e => {
+      const val = Object.values(e.attributes || {})[0];
+      if (!val) return;
+      if (e.type === 'decision') {
+        allDecisions.push({ text: val, state: 'decided' });
+      } else if (e.type === 'recommendation') {
+        allDecisions.push({ text: val, state: 'proposed' });
+      } else if (e.type === 'todo' && e.id !== 'todo.conversation.goal') {
+        allNextSteps.push(val);
+      } else if (e.type === 'bug') {
+        allNextSteps.push(`Resolve issue: ${val}`);
+      }
+    });
+
+    const status = allNextSteps.length > 0 ? 'In Progress' : 'Completed';
+    markdown += `• **Status**: ${status}\n\n`;
+
+    if (allDecisions.length > 0) {
+      markdown += `• **Key Decisions**:\n` + allDecisions.map(d => `  - ${d.text} [${d.state.toUpperCase()}]`).join('\n') + `\n\n`;
+    }
+
+    if (allNextSteps.length > 0) {
+      markdown += `• **Next Steps (Where We Left Off)**:\n` + allNextSteps.map(n => `  - ${n}`).join('\n') + `\n\n`;
+    }
     
     Object.keys(topics).forEach(topicName => {
       const topicEntities = topics[topicName];
@@ -832,7 +923,7 @@ const ContextComposer = {
   },
 
   compose(entities, options = {}) {
-    const activeEntities = entities.filter(e => !['RESOLVED', 'DEPRECATED'].includes(e.status));
+    const activeEntities = (Array.isArray(entities) ? entities : []).filter(e => e && e.type && !['RESOLVED', 'DEPRECATED'].includes(e.status));
 
     const IMPORTANCE_SCORES = {
       decision: 10,

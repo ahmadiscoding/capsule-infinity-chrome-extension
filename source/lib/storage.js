@@ -118,6 +118,8 @@ const CapsuleStorage = {
               id: row.id,
               title: row.title,
               content: parsed.content || '',
+              rawTranscript: parsed.rawTranscript || parsed.rawContent || '',
+              attachments: parsed.attachments || [],
               platform: parsed.platform || 'unknown',
               sourceUrl: parsed.sourceUrl || '',
               folderId: parsed.folderId || 'default',
@@ -168,6 +170,8 @@ const CapsuleStorage = {
             id: row.id,
             title: row.title,
             content: parsed.content || '',
+            rawTranscript: parsed.rawTranscript || parsed.rawContent || '',
+            attachments: parsed.attachments || [],
             platform: parsed.platform || 'unknown',
             sourceUrl: parsed.sourceUrl || '',
             folderId: parsed.folderId || 'default',
@@ -230,6 +234,8 @@ const CapsuleStorage = {
         if (userId) {
           const serializedContent = JSON.stringify({
             content: capsule.content || '',
+            rawTranscript: capsule.rawTranscript || capsule.rawContent || '',
+            attachments: capsule.attachments || [],
             platform: capsule.platform || 'unknown',
             sourceUrl: capsule.sourceUrl || '',
             folderId: capsule.folderId || 'default',
@@ -381,6 +387,22 @@ const CapsuleStorage = {
     return new Promise(r => chrome.storage.local.get('settings', (res) => r(res.settings || { theme:'dark', showFloatingButton:true, dragDropEnabled:true, autoSync:true, syncInterval:300000 })));
   },
 
+  /**
+   * Balanced Head + Tail slicing helper function (Bug #1)
+   * Captures the initial requirements/goal (head) and latest decisions/code (tail),
+   * omitting middle back-and-forth conversational filler without losing critical context.
+   */
+  getBalancedTranscript(text, maxChars = 40000) {
+    if (!text || typeof text !== 'string') return '';
+    if (text.length <= maxChars) {
+      return text;
+    }
+    const half = Math.floor(maxChars / 2); // 20,000 chars
+    const startPart = text.slice(0, half);
+    const endPart = text.slice(-half);
+    return `${startPart}\n\n[... Middle of conversation omitted for length ...]\n\n${endPart}`;
+  },
+
   async requestAICompression(rawTranscript) {
     const consent = (await chrome.storage.local.get('consent'))?.consent;
     if (!consent?.accepted) {
@@ -388,12 +410,10 @@ const CapsuleStorage = {
       return { error: 'CONSENT_REQUIRED', message: 'User data notice and consent required before AI processing.' };
     }
 
-    // Cap transcript to 30K chars — longer input causes provider timeouts
-    const MAX_TRANSCRIPT_LENGTH = 30000;
-    let transcript = rawTranscript || '';
-    if (transcript.length > MAX_TRANSCRIPT_LENGTH) {
-      console.log(`[Storage] Truncating transcript from ${transcript.length} to ${MAX_TRANSCRIPT_LENGTH} chars for AI compression`);
-      transcript = transcript.substring(0, MAX_TRANSCRIPT_LENGTH);
+    // Balanced Head + Tail slicing (40K max chars)
+    const transcript = this.getBalancedTranscript(rawTranscript, 40000);
+    if (rawTranscript && rawTranscript.length > 40000) {
+      console.log(`[Storage] Sliced transcript from ${rawTranscript.length} to balanced 40000 chars for AI compression`);
     }
 
     return new Promise((resolve) => {
@@ -418,8 +438,37 @@ const CapsuleStorage = {
     });
   },
 
-  async saveSettings(s) {
-    return new Promise(r => chrome.storage.local.set({ settings: s }, r));
+  /**
+   * Fast, collision-resistant string hash (FNV-1a 32-bit hex)
+   */
+  hashString(str) {
+    if (!str) return '0';
+    let hash = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(16);
+  },
+
+  /**
+   * Conversation Fingerprint Hashing (Bug #5):
+   * Hashes total message count + last message length + tail content hash.
+   * Guarantees that when a user continues chatting and captures again,
+   * it never serves a stale cached compression result.
+   */
+  generateConversationFingerprint({ platform = '', conversationUrl = '', totalMessageCount = 0, lastMessageText = '', tailContent = '' } = {}) {
+    const cleanUrl = (conversationUrl || '').split('#')[0];
+    const lastMsgLength = (lastMessageText || '').length;
+    // Tail content: either provided tail or last 500 chars of lastMessageText
+    const tail = tailContent || (lastMessageText ? lastMessageText.slice(-500) : '');
+    const tailHash = this.hashString(tail);
+    return `${platform}::${cleanUrl}::cnt:${totalMessageCount}::lastLen:${lastMsgLength}::tail:${tailHash}`;
+  },
+
+  // Backward-compatible alias
+  generateFingerprint(args) {
+    return this.generateConversationFingerprint(args);
   },
 
   async getStats() {

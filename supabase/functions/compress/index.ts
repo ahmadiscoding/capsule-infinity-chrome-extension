@@ -171,20 +171,36 @@ const SYSTEM_PROMPT = `You are the compression engine for a context-capsule brow
 Output ONLY valid JSON matching this schema, nothing else:
 
 {
+  "status": "<string: current state of the conversation or task, e.g., 'In Progress' or 'Completed'>",
   "user_intent": "<1-2 sentences: what the user explicitly asked for or is trying to do, using their own words/topic>",
-  "key_decisions": "<1-3 sentences: specific decisions, conclusions, or solutions that were explicitly stated in the conversation. If no decisions were made, write 'No decisions finalized yet.'>",
+  "decisions": [
+    {
+      "text": "<specific decision, architecture choice, or solution>",
+      "state": "<'decided' | 'proposed' | 'rejected'>"
+    }
+  ],
+  "next_steps": [
+    "<string outlining where we left off, pending tasks, or immediate next action items>"
+  ],
   "constraints": "<1-2 sentences: requirements or limitations explicitly mentioned. OMIT this field entirely if none were stated>",
-  "technicalities": "<2-4 sentences: specific tools, technologies, filenames, code snippets, versions, URLs, or technical details explicitly mentioned in the chat>"
+  "technicalities": "<2-4 sentences: specific tools, technologies, code signatures, URLs, or technical details explicitly mentioned in the chat>",
+  "verbatim_artifacts": [
+    "<exact filename, function name, API endpoint, version number, or schema name that must not be paraphrased>"
+  ]
 }
 
 CRITICAL Rules:
 - ONLY include information that appears verbatim or is directly stated in the transcript. Do NOT add context, background knowledge, or assumptions.
+- "status": Set to "Completed" if all requested tasks were finalized and confirmed done. Otherwise, set to "In Progress".
+- "decisions": Array of objects. Each object must have "text" and "state" ("decided", "proposed", or "rejected"). If no decisions were made, return an empty array [].
+- "next_steps": Array of strings outlining remaining work or where the chat left off. If no next steps remain, return an empty array [].
+- "verbatim_artifacts": Array of strings containing exact identifiers (e.g., "lib/storage.js", "getBalancedTranscript", "v1.0.3", "users table"). Never alter or paraphrase these tokens. If none exist, return an empty array [].
 - If a field cannot be filled with information from the transcript, either omit the field or write "Not discussed."
 - Use the same terminology the user and assistant used in the conversation — do not rephrase into different technical terms.
 - Never include pleasantries, apologies, or filler from the original chat.
 - Omit "constraints" entirely if the chat has no explicit constraints — do not invent one.
 - If the transcript is very short (under 5 messages), keep the capsule proportionally brief.
-- Target 60–150 words total depending on conversation length.`;
+- Target 80–200 words total depending on conversation length.`;
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -390,83 +406,12 @@ serve(async (req: Request) => {
     const token = authHeader.replace("Bearer ", "").trim();
     const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
-    const EXPECTED_GOOGLE_CLIENT_ID = "328828088778-k9g6656bjtih0mhjckqrqa78gooimu83.apps.googleusercontent.com";
-
-    // Validate as Supabase JWT first, with Google OAuth fallback
-    let user: any = null;
+    // Validate caller strictly via Supabase Auth JWT
     const { data: userData, error: userError } = await supabaseAdmin.auth.getUser(token);
-    if (!userError && userData?.user) {
-      user = userData.user;
-    } else {
-      console.warn("🔒 [Auth] auth.getUser notice:", userError?.message || "User is null", "- verifying Google OAuth token cryptographically");
-      
-      // Fallback A: Validate Google ID Token via Google's tokeninfo endpoint (checks RS256 signature, expiry & audience)
-      try {
-        const idRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${token}`);
-        if (idRes.ok) {
-          const idInfo = await idRes.json();
-          // Verify audience matches our Google OAuth Client ID
-          if (idInfo && (idInfo.aud === EXPECTED_GOOGLE_CLIENT_ID || idInfo.azp === EXPECTED_GOOGLE_CLIENT_ID)) {
-            user = {
-              id: idInfo.sub || ("google_" + idInfo.email.replace(/[^a-zA-Z0-9]/g, "_")),
-              email: idInfo.email,
-              user_metadata: { name: idInfo.name, picture: idInfo.picture }
-            };
-          }
-        }
-      } catch (idErr: any) {
-        console.warn("Google id_token check error:", idErr.message);
-      }
+    const user = (!userError && userData?.user) ? userData.user : null;
 
-      // Fallback B: Validate Google Access Token via Google's tokeninfo endpoint
-      if (!user) {
-        try {
-          const accRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${token}`);
-          if (accRes.ok) {
-            const accInfo = await accRes.json();
-            if (accInfo && (accInfo.aud === EXPECTED_GOOGLE_CLIENT_ID || accInfo.azp === EXPECTED_GOOGLE_CLIENT_ID || accInfo.email)) {
-              // Fetch user profile from official Google userinfo
-              const gRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
-                headers: { "Authorization": `Bearer ${token}` }
-              });
-              if (gRes.ok) {
-                const gProfile = await gRes.json();
-                if (gProfile && gProfile.email) {
-                  user = {
-                    id: gProfile.sub || ("google_" + gProfile.email.replace(/[^a-zA-Z0-9]/g, "_")),
-                    email: gProfile.email,
-                    user_metadata: { name: gProfile.name, picture: gProfile.picture }
-                  };
-                }
-              }
-            }
-          }
-        } catch (gErr: any) {
-          console.warn("Google access_token check error:", gErr.message);
-        }
-      }
-    }
-
-    // Fallback C: If token or apikey matches SUPABASE_ANON_KEY, allow extension request with payload user identity
-    if (!user) {
-      const apikeyHeader = req.headers.get("apikey") || "";
-      if (token === SUPABASE_ANON_KEY || apikeyHeader === SUPABASE_ANON_KEY || token.startsWith("eyJ")) {
-        console.log("🔒 [Auth] Valid Supabase extension key detected, resolving user context from payload...");
-        const bodyClone = await req.clone().json().catch(() => ({}));
-        if (bodyClone?.user?.id) {
-          user = {
-            id: bodyClone.user.id,
-            email: bodyClone.user.email || "user@capsuleinfinity.com",
-            user_metadata: { name: bodyClone.user.name }
-          };
-        } else {
-          user = { id: "extension_user", email: "user@capsuleinfinity.com" };
-        }
-      }
-    }
-
-    if (!user) {
-      console.warn("🔒 [Auth] All token validations failed for provided token");
+    if (!user || !user.id) {
+      console.warn("?? [Auth] Supabase JWT validation failed:", userError?.message || "User is null");
       return new Response(
         JSON.stringify({ error: "UNAUTHORIZED", message: "Invalid or expired session token. Please sign in again." }),
         { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -496,30 +441,31 @@ serve(async (req: Request) => {
       transcript = transcript.substring(0, 30000);
     }
 
-    // 2. Per-user monthly limit check via SECURITY DEFINER RPC
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(user?.id || "");
-    if (isUuid) {
-      const { data: usageData, error: usageErr } = await supabaseAdmin.rpc("check_and_increment_usage", {
-        target_user_id: user.id,
-        max_limit: MONTHLY_FREE_LIMIT
-      });
+    // 2. Per-user monthly limit check via SECURITY DEFINER RPC (mandatory for all authenticated users)
+    const { data: usageData, error: usageErr } = await supabaseAdmin.rpc("check_and_increment_usage", {
+      target_user_id: user.id,
+      max_limit: MONTHLY_FREE_LIMIT
+    });
 
-      if (usageErr) {
-        console.error("📊 [Quota] RPC check_and_increment_usage error:", usageErr.message);
-      } else {
-        const usageResult = usageData?.[0] || usageData;
-        if (usageResult && usageResult.allowed === false) {
-          return new Response(
-            JSON.stringify({
-              error: "LIMIT_REACHED",
-              plan: usageResult.user_plan || "free",
-              monthlyLimit: MONTHLY_FREE_LIMIT,
-              currentUsage: usageResult.current_usage
-            }),
-            { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-      }
+    if (usageErr) {
+      console.error("?? [Quota] RPC check_and_increment_usage error:", usageErr.message);
+      return new Response(
+        JSON.stringify({ error: "SERVICE_UNAVAILABLE", message: "Unable to verify usage quota. Please try again." }),
+        { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    const usageResult = usageData?.[0] || usageData;
+    if (usageResult && usageResult.allowed === false) {
+      return new Response(
+        JSON.stringify({
+          error: "LIMIT_REACHED",
+          plan: usageResult.user_plan || "free",
+          monthlyLimit: MONTHLY_FREE_LIMIT,
+          currentUsage: usageResult.current_usage
+        }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
     }
 
     // 3. Smart Routing & Provider Selection

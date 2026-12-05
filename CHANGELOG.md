@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.3.1] - 2026-10-29
+### Fixed
+* Balanced Head + Tail slicing helper (`getBalancedTranscript`) up to 40,000 characters preserving initial prompt objectives and latest code/decision state.
+* Conversation fingerprinting now computes a composite hash of `total message count + last message length + tail content hash` to eliminate serving stale cached compression results during continuous chatting.
+* Fixed Save Modal preview overwrite: separated UI view preview buffer from full underlying raw transcript so editing or saving in the modal never truncates the stored raw conversation.
+* Platform attachment extraction: updated ChatGPT, Claude, and Gemini adapters to parse file metadata (`name`, `type`, `size`), safely mapping Claude's `extracted_content` document text directly into the transcript.
+* Upgraded capsule output schema: enhanced Supabase Edge Function instructions and local rule-based fallback compressor to generate `status`, `next_steps`, `decisions` (`[{ text, state }]`), and `verbatim_artifacts`.
+
 ## [1.0.3] - 2026-10-04
 ### Changed
 * New logo and icons across toolbar, popup, sidebar, injected buttons, and animations.

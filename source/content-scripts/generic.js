@@ -531,6 +531,35 @@
     parse(data) {
       if (!data || !data.mapping) return null;
       const msgs = [];
+      const allAttachments = [];
+
+      const extractAttachmentsFromMsg = (msg) => {
+        const atts = [];
+        if (Array.isArray(msg?.metadata?.attachments)) {
+          msg.metadata.attachments.forEach(att => {
+            if (!att) return;
+            const name = att.name || att.file_name || 'Attachment';
+            const type = att.mime_type || att.type || 'file';
+            const size = att.size || att.file_size || 0;
+            atts.push({ name, type, size });
+            if (!allAttachments.some(a => a.name === name && a.size === size)) {
+              allAttachments.push({ name, type, size });
+            }
+          });
+        }
+        if (Array.isArray(msg?.content?.parts)) {
+          msg.content.parts.forEach(p => {
+            if (p && typeof p === 'object' && p.content_type === 'image_asset_pointer') {
+              const name = p.asset_pointer ? p.asset_pointer.split('/').pop() : 'image.png';
+              atts.push({ name, type: 'image', size: p.size_bytes || 0 });
+              if (!allAttachments.some(a => a.name === name)) {
+                allAttachments.push({ name, type: 'image', size: p.size_bytes || 0 });
+              }
+            }
+          });
+        }
+        return atts;
+      };
 
       // 1. Preferred: Walk the active branch backwards from current_node to root
       if (data.current_node && data.mapping[data.current_node]) {
@@ -549,14 +578,21 @@
         branchNodes.forEach(msg => {
           if (msg && msg.content && msg.content.parts) {
             const role = msg.author?.role || 'user';
-            const text = msg.content.parts.filter(p => typeof p === 'string').join('\n').trim();
+            let text = msg.content.parts.filter(p => typeof p === 'string').join('\n').trim();
+            const atts = extractAttachmentsFromMsg(msg);
+            if (atts.length > 0 && !text.includes('[Attached:')) {
+              text = (text ? text + '\n\n' : '') + atts.map(a => `[Attached: ${a.name} (${a.type})]`).join('\n');
+            }
             if (text && role !== 'system') {
-              msgs.push({ role: role === 'assistant' ? 'assistant' : 'user', content: text });
+              msgs.push({ role: role === 'assistant' ? 'assistant' : 'user', content: text, attachments: atts });
             }
           }
         });
 
-        if (msgs.length > 0) return msgs;
+        if (msgs.length > 0) {
+          msgs.attachments = allAttachments;
+          return msgs;
+        }
       }
 
       // 2. Fallback: Sort chronological by create_time to prevent scrambled hash iteration
@@ -567,11 +603,16 @@
       sortedNodes.forEach(node => {
         const msg = node.message;
         const role = msg.author?.role || 'user';
-        const text = msg.content.parts.filter(p => typeof p === 'string').join('\n').trim();
+        let text = msg.content.parts.filter(p => typeof p === 'string').join('\n').trim();
+        const atts = extractAttachmentsFromMsg(msg);
+        if (atts.length > 0 && !text.includes('[Attached:')) {
+          text = (text ? text + '\n\n' : '') + atts.map(a => `[Attached: ${a.name} (${a.type})]`).join('\n');
+        }
         if (text && role !== 'system') {
-          msgs.push({ role: role === 'assistant' ? 'assistant' : 'user', content: text });
+          msgs.push({ role: role === 'assistant' ? 'assistant' : 'user', content: text, attachments: atts });
         }
       });
+      if (msgs.length > 0) msgs.attachments = allAttachments;
       return msgs;
     }
   };
@@ -605,15 +646,57 @@
       }
 
       const msgs = [];
+      const allAttachments = [];
+
       rawMsgs.forEach(msg => {
         const sender = (msg.sender || msg.role || '').toLowerCase();
         const role = (sender === 'assistant' || sender === 'model') ? 'assistant' : 'user';
 
-        let text = '';
-        if (typeof msg.text === 'string' && msg.text.trim()) {
-          text = msg.text.trim();
-        } else if (Array.isArray(msg.content)) {
-          const parts = [];
+        const msgAttachments = [];
+        const parts = [];
+
+        // 1. Process attachments[]: extract metadata & safely map extracted_content
+        if (Array.isArray(msg.attachments)) {
+          msg.attachments.forEach(att => {
+            if (!att) return;
+            const attName = att.file_name || att.name || 'Uploaded Document';
+            const attType = att.file_type || att.type || 'document';
+            const attSize = att.file_size || att.size || 0;
+            const attMeta = { name: attName, type: attType, size: attSize };
+            msgAttachments.push(attMeta);
+            if (!allAttachments.some(a => a.name === attName && a.size === attSize)) {
+              allAttachments.push(attMeta);
+            }
+
+            // Map extracted_content into parsed transcript so user-uploaded files aren't ignored
+            if (att.extracted_content && typeof att.extracted_content === 'string' && att.extracted_content.trim()) {
+              parts.push(`[Uploaded Document: ${attName}]\n${att.extracted_content.trim()}`);
+            }
+          });
+        }
+
+        // 2. Process files[] array
+        if (Array.isArray(msg.files)) {
+          msg.files.forEach(f => {
+            if (!f) return;
+            const fName = f.file_name || f.name || 'Uploaded File';
+            const fType = f.file_type || f.type || 'file';
+            const fSize = f.file_size || f.size || 0;
+            const fMeta = { name: fName, type: fType, size: fSize };
+            if (!msgAttachments.some(a => a.name === fName)) {
+              msgAttachments.push(fMeta);
+            }
+            if (!allAttachments.some(a => a.name === fName && a.size === fSize)) {
+              allAttachments.push(fMeta);
+            }
+            if (f.extracted_content && typeof f.extracted_content === 'string' && f.extracted_content.trim()) {
+              parts.push(`[Uploaded Document: ${fName}]\n${f.extracted_content.trim()}`);
+            }
+          });
+        }
+
+        // 3. Process msg.content blocks
+        if (Array.isArray(msg.content)) {
           for (const block of msg.content) {
             if (!block) continue;
             if (typeof block === 'string') {
@@ -622,21 +705,42 @@
               parts.push(block.text);
             } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
               parts.push(`<thinking>\n${block.thinking}\n</thinking>`);
+            } else if (block.type === 'document' || block.type === 'file' || block.type === 'attachment') {
+              const docName = block.title || block.name || block.file_name || 'Document';
+              const docType = block.media_type || block.source?.media_type || 'document';
+              const docSize = block.size || 0;
+              const docMeta = { name: docName, type: docType, size: docSize };
+              if (!msgAttachments.some(a => a.name === docName)) {
+                msgAttachments.push(docMeta);
+              }
+              if (!allAttachments.some(a => a.name === docName)) {
+                allAttachments.push(docMeta);
+              }
+              const docText = block.extracted_content || block.text || (block.source?.type === 'text' ? block.source.data : '');
+              if (docText && typeof docText === 'string' && docText.trim()) {
+                parts.push(`[Uploaded Document: ${docName}]\n${docText.trim()}`);
+              }
             } else if (block.text && typeof block.text === 'string') {
               parts.push(block.text);
             }
           }
-          text = parts.join('\n\n').trim();
-        } else if (typeof msg.content === 'string') {
-          text = msg.content.trim();
+        } else if (typeof msg.text === 'string' && msg.text.trim()) {
+          parts.unshift(msg.text.trim());
+        } else if (typeof msg.content === 'string' && msg.content.trim()) {
+          parts.unshift(msg.content.trim());
         }
 
-        if (text) {
-          msgs.push({ role, content: text });
+        const text = parts.join('\n\n').trim();
+        if (text || msgAttachments.length > 0) {
+          msgs.push({ role, content: text || (msgAttachments.length > 0 ? `[Attachments: ${msgAttachments.map(a => a.name).join(', ')}]` : ''), attachments: msgAttachments });
         }
       });
 
-      return msgs.length > 0 ? msgs : null;
+      if (msgs.length > 0) {
+        msgs.attachments = allAttachments;
+        return msgs;
+      }
+      return null;
     }
   };
 
@@ -646,6 +750,7 @@
       try {
         const lines = rawText.split('\n');
         const msgs = [];
+        const allAttachments = [];
         for (const line of lines) {
           if (line.includes('wrt.r')) {
             const startIdx = line.indexOf('[');
@@ -661,8 +766,23 @@
                       if (Array.isArray(item)) {
                         const userPrompt = item[2]?.[0]?.[0];
                         const assistantText = item[1]?.[0]?.[0];
+                        const attachments = [];
+                        // Check for attachments in item[2] (e.g. file chips / drive items)
+                        if (item[2]?.[0] && Array.isArray(item[2][0])) {
+                          for (let k = 1; k < item[2][0].length; k++) {
+                            const candidate = item[2][0][k];
+                            if (candidate && typeof candidate === 'object') {
+                              const fName = candidate.name || candidate.title || (Array.isArray(candidate) ? candidate[0] : null);
+                              if (typeof fName === 'string' && fName.includes('.')) {
+                                const attMeta = { name: fName, type: 'file', size: 0 };
+                                attachments.push(attMeta);
+                                if (!allAttachments.some(a => a.name === fName)) allAttachments.push(attMeta);
+                              }
+                            }
+                          }
+                        }
                         if (userPrompt && typeof userPrompt === 'string') {
-                          msgs.push({ role: 'user', content: userPrompt });
+                          msgs.push({ role: 'user', content: userPrompt, attachments });
                         }
                         if (assistantText && typeof assistantText === 'string') {
                           msgs.push({ role: 'assistant', content: assistantText });
@@ -676,7 +796,10 @@
             }
           }
         }
-        if (msgs.length > 0) return msgs;
+        if (msgs.length > 0) {
+          msgs.attachments = allAttachments;
+          return msgs;
+        }
       } catch (e) {
         console.warn('[GeminiAdapter] Failed to parse batch payload:', e);
       }
@@ -1275,10 +1398,26 @@
   // ============================================================
   // Part 19: Conversation Fingerprinting & Deduplication Cache
   // ============================================================
-  function getConversationFingerprint(platform, conversationUrl, visibleMessageCount, lastMessageSnippet, firstMessageSnippet = '') {
-    const cleanLast = (lastMessageSnippet || '').substring(0, 80).replace(/\s+/g, ' ').trim();
-    const cleanFirst = (firstMessageSnippet || '').substring(0, 80).replace(/\s+/g, ' ').trim();
-    return `${platform}::${conversationUrl}::${visibleMessageCount}::${cleanFirst}::${cleanLast}`;
+  function getConversationFingerprint(platform, conversationUrl, visibleMessageCount, lastMessageSnippet, firstMessageSnippet = '', tailContent = '') {
+    if (typeof CapsuleStorage !== 'undefined' && CapsuleStorage.generateConversationFingerprint) {
+      return CapsuleStorage.generateConversationFingerprint({
+        platform,
+        conversationUrl,
+        totalMessageCount: visibleMessageCount,
+        lastMessageText: lastMessageSnippet,
+        tailContent: tailContent || lastMessageSnippet
+      });
+    }
+    const cleanUrl = (conversationUrl || '').split('#')[0];
+    const lastMsgLength = (lastMessageSnippet || '').length;
+    const tail = tailContent || lastMessageSnippet || '';
+    let hash = 2166136261;
+    for (let i = 0; i < tail.length; i++) {
+      hash ^= tail.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    const tailHash = (hash >>> 0).toString(16);
+    return `${platform}::${cleanUrl}::cnt:${visibleMessageCount}::lastLen:${lastMsgLength}::tail:${tailHash}`;
   }
 
   async function getCachedCapture(conversationUrl, fingerprint) {
@@ -1389,12 +1528,27 @@
     let rawFormatted = '';
     let messageCount = 0;
     let titleSrc = '';
+    const allAttachments = [];
+    if (Array.isArray(messagesOrText?.attachments)) {
+      messagesOrText.attachments.forEach(a => {
+        if (!allAttachments.some(e => e.name === a.name && e.size === a.size)) allAttachments.push(a);
+      });
+    }
 
     if (Array.isArray(messagesOrText)) {
       rawFormatted = messagesOrText.map(m => `[${m.role.toUpperCase()}]:\n${m.content}`).join('\n\n---\n\n').substring(0, 100000);
       messageCount = messagesOrText.length;
       const firstUser = messagesOrText.find(m => m.role === 'user');
       titleSrc = firstUser ? firstUser.content : document.title;
+      messagesOrText.forEach(m => {
+        if (Array.isArray(m.attachments)) {
+          m.attachments.forEach(att => {
+            if (!allAttachments.some(e => e.name === att.name && e.size === att.size)) {
+              allAttachments.push(att);
+            }
+          });
+        }
+      });
     } else {
       rawFormatted = String(messagesOrText).substring(0, 100000);
       messageCount = (rawFormatted.match(/\[(USER|ASSISTANT|SYSTEM|YOU|GEMINI|CLAUDE|CHATGPT)\]:/gi) || []).length || 1;
@@ -1423,7 +1577,8 @@
     }
 
     const conversationUrl = window.location.href.split('#')[0];
-    const currentFingerprint = getConversationFingerprint(PLATFORM, conversationUrl, messageCount, lastMessageSnippet, firstMessageSnippet);
+    const tailContent = (typeof rawFormatted === 'string') ? rawFormatted.slice(-1000) : (lastMessageSnippet ? lastMessageSnippet.slice(-500) : '');
+    const currentFingerprint = getConversationFingerprint(PLATFORM, conversationUrl, messageCount, lastMessageSnippet, firstMessageSnippet, tailContent);
 
     const cached = await getCachedCapture(conversationUrl, currentFingerprint);
     if (cached) {
@@ -1432,6 +1587,7 @@
         title: title || `${CapsuleUtils.getPlatformInfo(PLATFORM).name} Chat`,
         content: cached.compressedContent,
         rawContent: rawFormatted,
+        rawTranscript: rawFormatted,
         compressedContent: cached.compressedContent,
         savingsPercent: cached.savingsPercent,
         rawTokens: cached.rawTokens,
@@ -1440,6 +1596,7 @@
         platform: PLATFORM,
         json: cached.json || [],
         servedBy: cached.servedBy,
+        attachments: allAttachments,
         isFromCache: true
       };
     }
@@ -1467,27 +1624,45 @@
     }
 
     if (aiRes && aiRes.capsule) {
-      // Reconstruct human-readable narrative markdown from backend JSON schema (Part 13)
+      // Reconstruct human-readable narrative markdown from backend JSON schema (Part 13 & Bug #4)
       const jsonCapsule = aiRes.capsule;
       aiServedBy = aiRes.servedBy;
 
       const lines = ["**ACTIVE CAPSULE CONTEXT**"];
+      if (jsonCapsule.status) {
+        lines.push(`• **Status**: ${jsonCapsule.status}`);
+      }
       if (jsonCapsule.user_intent) {
         lines.push(`• **User Intent**: ${jsonCapsule.user_intent}`);
       } else if (jsonCapsule.intent) {
         lines.push(`• **User Intent**: ${jsonCapsule.intent}`);
       }
 
-      if (jsonCapsule.key_decisions) {
+      if (Array.isArray(jsonCapsule.decisions) && jsonCapsule.decisions.length > 0) {
+        const decStrs = jsonCapsule.decisions.map(d => {
+          if (typeof d === 'object' && d !== null && d.text) {
+            const stateLabel = d.state ? ` [${d.state.toUpperCase()}]` : '';
+            return `${d.text}${stateLabel}`;
+          }
+          return String(d);
+        });
+        lines.push(`• **Key Decisions**:\n  - ${decStrs.join('\n  - ')}`);
+      } else if (jsonCapsule.key_decisions) {
         lines.push(`• **Key decisions made**: ${jsonCapsule.key_decisions}`);
-      } else if (Array.isArray(jsonCapsule.decisions) && jsonCapsule.decisions.length > 0) {
-        lines.push(`• **Key decisions made**: ${jsonCapsule.decisions.join(' ')}`);
+      }
+
+      if (Array.isArray(jsonCapsule.next_steps) && jsonCapsule.next_steps.length > 0) {
+        lines.push(`• **Next Steps (Where We Left Off)**:\n  - ${jsonCapsule.next_steps.join('\n  - ')}`);
       }
 
       if (jsonCapsule.constraints) {
         lines.push(`• **Constraints or requirements identified**: ${jsonCapsule.constraints}`);
       } else if (Array.isArray(jsonCapsule.constraints) && jsonCapsule.constraints.length > 0) {
         lines.push(`• **Constraints or requirements identified**: ${jsonCapsule.constraints.join(' ')}`);
+      }
+
+      if (Array.isArray(jsonCapsule.verbatim_artifacts) && jsonCapsule.verbatim_artifacts.length > 0) {
+        lines.push(`• **Verbatim Artifacts**: ${jsonCapsule.verbatim_artifacts.map(a => `\`${a}\``).join(', ')}`);
       }
 
       if (jsonCapsule.technicalities) {
@@ -1549,6 +1724,7 @@
       title: title || `${CapsuleUtils.getPlatformInfo(PLATFORM).name} Chat`,
       content: compressedObj.compressedContent,
       rawContent: rawFormatted,
+      rawTranscript: rawFormatted,
       compressedContent: compressedObj.compressedContent,
       savingsPercent: compressedObj.savingsPercent,
       rawTokens: compressedObj.rawTokens,
@@ -1556,7 +1732,8 @@
       messageCount: messageCount,
       platform: PLATFORM,
       json: compressedObj.json || [],
-      servedBy: aiServedBy
+      servedBy: aiServedBy,
+      attachments: allAttachments
     };
   }
 
@@ -1777,13 +1954,17 @@
     const btnRaw = overlay.querySelector('#ci-btn-mode-raw');
     const tokenBadge = overlay.querySelector('#ci-token-badge');
 
+    // Bug #2 Fix: Strictly separate UI view buffer from underlying full raw transcript
+    const fullRawTranscript = conv.rawTranscript || conv.rawContent || conv.content || '';
+    let currentSummaryContent = conv.compressedContent || conv.content || '';
+    let userEditedRaw = false;
+    let rawEditBuffer = '';
     let isCompressedMode = true;
 
-    // Asynchronously set initial content to prevent UI freezing
+    // Asynchronously set initial content to prevent UI freezing (UI preview buffer)
     setTimeout(() => {
-      const initialVal = currentCapture.compressedContent || currentCapture.content || '';
-      contentTextarea.value = initialVal.slice(0, 30000);
-      charCountEl.innerText = `${CapsuleUtils.wordCount(initialVal)} words`;
+      contentTextarea.value = currentSummaryContent.slice(0, 30000);
+      charCountEl.innerText = `${CapsuleUtils.wordCount(currentSummaryContent)} words`;
     }, 20);
 
     btnCompressed.addEventListener('click', () => {
@@ -1792,10 +1973,9 @@
       btnCompressed.style.color = '#fff';
       btnRaw.style.background = 'rgba(255,255,255,0.08)';
       btnRaw.style.color = '#94a3b8';
-      const content = currentCapture.compressedContent || currentCapture.content || '';
       setTimeout(() => {
-        contentTextarea.value = content.slice(0, 30000);
-        charCountEl.innerText = `${CapsuleUtils.wordCount(content)} words`;
+        contentTextarea.value = currentSummaryContent.slice(0, 30000);
+        charCountEl.innerText = `${CapsuleUtils.wordCount(currentSummaryContent)} words`;
       }, 20);
       if (tokenBadge) tokenBadge.style.display = 'inline-block';
     });
@@ -1806,10 +1986,12 @@
       btnRaw.style.color = '#fff';
       btnCompressed.style.background = 'rgba(255,255,255,0.08)';
       btnCompressed.style.color = '#94a3b8';
-      const content = currentCapture.rawContent || currentCapture.content || '';
+      const rawToDisplay = userEditedRaw ? rawEditBuffer : fullRawTranscript;
       setTimeout(() => {
-        contentTextarea.value = content.slice(0, 30000);
-        charCountEl.innerText = `${CapsuleUtils.wordCount(content)} words`;
+        // Strictly UI preview buffer — does NOT truncate storage transcript
+        contentTextarea.value = rawToDisplay.slice(0, 30000);
+        const countNotice = rawToDisplay.length > 30000 ? ' (previewing first 30,000 chars)' : '';
+        charCountEl.innerText = `${CapsuleUtils.wordCount(rawToDisplay)} words${countNotice}`;
       }, 20);
       if (tokenBadge) tokenBadge.style.display = 'none';
     });
@@ -1851,15 +2033,27 @@
       );
     }
 
-    // Word count / update state on edit
+    // Word count / update state on edit (UI view buffer handling)
     contentTextarea.addEventListener('input', e => {
       const val = e.target.value;
       if (isCompressedMode) {
+        // Updating display/summary layer only — full raw transcript in storage remains pristine
+        currentSummaryContent = val;
         currentCapture.compressedContent = val;
+        currentCapture.content = val;
+        charCountEl.textContent = CapsuleUtils.wordCount(val) + ' words';
       } else {
-        currentCapture.rawContent = val;
+        // Editing raw preview buffer
+        userEditedRaw = true;
+        rawEditBuffer = val;
+        if (fullRawTranscript.length <= 30000) {
+          currentCapture.rawContent = val;
+          currentCapture.rawTranscript = val;
+        } else {
+          console.log('[Capture Modal] Raw edit contained to preview buffer; preserving full underlying raw transcript in storage.');
+        }
+        charCountEl.textContent = CapsuleUtils.wordCount(val) + ' words';
       }
-      charCountEl.textContent = CapsuleUtils.wordCount(val) + ' words';
     });
 
     async function saveCapsuleViaBackground(capsuleData) {
@@ -1885,7 +2079,9 @@
             folderId: capsuleData.folderId,
             tags: capsuleData.tags,
             messageCount: capsuleData.messageCount,
-            captureMethod: capsuleData.captureMethod
+            captureMethod: capsuleData.captureMethod,
+            rawTranscript: capsuleData.rawTranscript || capsuleData.rawContent || '',
+            attachments: capsuleData.attachments || []
           }
         }, (response) => {
           if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
@@ -1934,17 +2130,29 @@
       }
 
       const title = overlay.querySelector('#ci-cap-title').value.trim() || 'Untitled';
-      const content = isCompressedMode
-        ? (currentCapture.compressedContent || currentCapture.content || '').trim()
-        : (currentCapture.rawContent || currentCapture.content || '').trim();
+      
+      // If saving in compressed mode: content is the summary layer, rawTranscript is pristine full raw transcript
+      // If saving in raw mode: content is full transcript (or edited buffer if <= 30k)
+      let saveContent = '';
+      if (isCompressedMode) {
+        saveContent = (currentSummaryContent || currentCapture.content || '').trim();
+      } else {
+        if (userEditedRaw && fullRawTranscript.length <= 30000) {
+          saveContent = rawEditBuffer.trim();
+        } else {
+          saveContent = fullRawTranscript.trim();
+        }
+      }
 
-      if (!content) { showToast('Content is required', 'error'); return null; }
+      if (!saveContent) { showToast('Content is required', 'error'); return null; }
 
       // NOTE: formatWithSystemContext header is only applied on clipboard-copy & injection,
       // NOT on save. The stored capsule content stays clean.
       const capsuleData = {
         title,
-        content: content,
+        content: saveContent,
+        rawContent: fullRawTranscript,
+        rawTranscript: fullRawTranscript,
         platform: PLATFORM,
         sourceUrl: window.location.href,
         folderId: overlay.querySelector('#ci-cap-folder').value || 'default',
@@ -1953,7 +2161,8 @@
         savingsPercent: currentCapture.savingsPercent || 0,
         rawTokens: currentCapture.rawTokens || 0,
         compressedTokens: currentCapture.compressedTokens || 0,
-        captureMethod: 'floating-button'
+        captureMethod: 'floating-button',
+        attachments: currentCapture.attachments || conv.attachments || []
       };
 
       let savedCapsule = null;
@@ -2196,15 +2405,26 @@
   // ============================================================
   // LOGGED OUT NUDGE BANNER (Part 6)
   // ============================================================
-  function showLoggedOutBanner() {
+  async function showLoggedOutBanner() {
+    const today = new Date().toISOString().split('T')[0];
+    const storage = await chrome.storage.local.get(['bannerResetDate', 'shownBannersToday']);
+    if (storage.bannerResetDate === today && storage.shownBannersToday?.['logged-out-nudge']) {
+      return;
+    }
     showContextualBanner({
       id: 'logged-out-nudge',
       type: 'logged-out',
       icon: '🔒',
-      text: 'Sign in for AI-powered capsules — richer context, fewer tokens. Or continue with the free local compressor.',
+      text: 'Saved with the free local compressor. Sign in for AI-powered capsules — richer context, fewer tokens.',
       actionText: 'Sign in',
       onAction: () => {
         chrome.runtime.sendMessage({ type: 'TRIGGER_GOOGLE_AUTH' });
+      },
+      onDismiss: async () => {
+        const cur = await chrome.storage.local.get(['bannerResetDate', 'shownBannersToday']);
+        const shown = (cur.bannerResetDate === today && cur.shownBannersToday) ? { ...cur.shownBannersToday } : {};
+        shown['logged-out-nudge'] = true;
+        await chrome.storage.local.set({ bannerResetDate: today, shownBannersToday: shown });
       },
       persistent: true
     });
@@ -2383,6 +2603,9 @@
         bannerAutoDismissTimer = null;
       }
       sessionBannerDismissed = true;
+      if (typeof config.onDismiss === 'function') {
+        config.onDismiss();
+      }
       banner.classList.remove('ci-banner-visible');
       banner.classList.add('ci-banner-exiting');
       setTimeout(() => {
