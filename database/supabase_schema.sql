@@ -168,7 +168,8 @@ CREATE OR REPLACE FUNCTION public.check_and_increment_usage(
 RETURNS TABLE (allowed BOOLEAN, current_usage INT, user_plan TEXT)
 LANGUAGE plpgsql
 SECURITY DEFINER
-AS $$
+SET search_path = public
+AS $
 DECLARE
   v_plan TEXT;
   v_used INT;
@@ -211,7 +212,8 @@ CREATE OR REPLACE FUNCTION public.increment_provider_daily(
 RETURNS INT
 LANGUAGE plpgsql
 SECURITY DEFINER
-AS $$
+SET search_path = public
+AS $
 DECLARE
   v_count INT;
 BEGIN
@@ -223,3 +225,29 @@ BEGIN
   RETURN v_count;
 END;
 $$;
+
+-- ============================================
+-- 7. Explicit Grants & Function Privilege Hardening
+-- ============================================
+GRANT USAGE ON SCHEMA public TO authenticated, service_role;
+
+REVOKE ALL ON TABLE public.capsules FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.capsules TO authenticated;
+GRANT ALL ON TABLE public.capsules TO service_role;
+
+REVOKE ALL ON TABLE public.user_usage FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.user_usage TO authenticated;
+GRANT ALL ON TABLE public.user_usage TO service_role;
+
+REVOKE ALL ON TABLE public.user_feedback FROM PUBLIC, anon, authenticated;
+GRANT INSERT ON TABLE public.user_feedback TO authenticated;
+GRANT ALL ON TABLE public.user_feedback TO service_role;
+
+REVOKE ALL ON TABLE public.provider_daily_usage FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.provider_daily_usage TO service_role;
+
+REVOKE ALL ON FUNCTION public.check_and_increment_usage(UUID, INT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.check_and_increment_usage(UUID, INT) TO service_role;
+
+REVOKE ALL ON FUNCTION public.increment_provider_daily(TEXT, DATE) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.increment_provider_daily(TEXT, DATE) TO service_role;
