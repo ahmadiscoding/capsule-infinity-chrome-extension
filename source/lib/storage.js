@@ -234,7 +234,6 @@ const CapsuleStorage = {
         if (userId) {
           const serializedContent = JSON.stringify({
             content: capsule.content || '',
-            rawTranscript: capsule.rawTranscript || capsule.rawContent || '',
             attachments: capsule.attachments || [],
             platform: capsule.platform || 'unknown',
             sourceUrl: capsule.sourceUrl || '',

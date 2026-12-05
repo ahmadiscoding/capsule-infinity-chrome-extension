@@ -163,7 +163,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 title: capsule.title || 'Untitled',
                 content: JSON.stringify({
                   content: capsule.content || '',
-                  rawTranscript: capsule.rawTranscript || '',
                   attachments: capsule.attachments || [],
                   platform: capsule.platform || 'unknown',
                   sourceUrl: capsule.sourceUrl || '',
@@ -647,6 +646,10 @@ async function syncToServer() {
           title: capsule.title || 'Untitled',
           content: JSON.stringify({
             content: capsule.content || '',
+            attachments: capsule.attachments || [],
+            savingsPercent: capsule.savingsPercent || 0,
+            rawTokens: capsule.rawTokens || 0,
+            compressedTokens: capsule.compressedTokens || 0,
             platform: capsule.platform || 'unknown',
             sourceUrl: capsule.sourceUrl || '',
             folderId: capsule.folderId || 'default',
@@ -695,7 +698,7 @@ async function syncToServer() {
 }
 
 async function syncFromServer() {
-  const result = await chrome.storage.local.get(['authToken', 'supabaseUrl', 'supabaseKey', 'user', 'supabaseSession']);
+  const result = await chrome.storage.local.get(['authToken', 'supabaseUrl', 'supabaseKey', 'user', 'supabaseSession', 'capsules', 'lastSync']);
   const sb = await SupabaseClient.ensureInitialized();
   let userId = null;
   const session = await SupabaseClient.getSession();
@@ -732,6 +735,8 @@ async function syncFromServer() {
       if (error) throw error;
 
       if (data) {
+        const existingLocal = Array.isArray(result.capsules) ? result.capsules : [];
+        const localById = new Map(existingLocal.map(c => [c.id, c]));
         const localCapsules = data.map(row => {
           let parsed = {};
           try {
@@ -739,7 +744,8 @@ async function syncFromServer() {
           } catch (e) {
             parsed = { content: row.content };
           }
-          return {
+          const local = localById.get(row.id);
+          const cap = {
             id: row.id,
             title: row.title,
             content: parsed.content || '',
@@ -748,9 +754,9 @@ async function syncFromServer() {
             folderId: parsed.folderId || 'default',
             tags: parsed.tags || [],
             messageCount: parsed.messageCount || 1,
-            savingsPercent: parsed.savingsPercent || 0,
-            rawTokens: parsed.rawTokens || 0,
-            compressedTokens: parsed.compressedTokens || 0,
+            savingsPercent: parsed.savingsPercent ?? local?.savingsPercent ?? 0,
+            rawTokens: parsed.rawTokens ?? local?.rawTokens ?? 0,
+            compressedTokens: parsed.compressedTokens ?? local?.compressedTokens ?? 0,
             createdAt: new Date(row.created_at).getTime(),
             updatedAt: parsed.updatedAt || new Date(row.created_at).getTime(),
             metadata: {
@@ -760,10 +766,22 @@ async function syncFromServer() {
               versionHistory: parsed.versionHistory || []
             }
           };
+          if (local) {
+            if (local.rawTranscript !== undefined) cap.rawTranscript = local.rawTranscript;
+            if (local.rawContent !== undefined) cap.rawContent = local.rawContent;
+            cap.attachments = local.attachments || parsed.attachments || [];
+          } else if (parsed.attachments) {
+            cap.attachments = parsed.attachments;
+          }
+          return cap;
         });
+        const serverIds = new Set(localCapsules.map(c => c.id));
+        const localOnly = existingLocal.filter(c => !serverIds.has(c.id));
+        const merged = [...localCapsules, ...localOnly].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        const nextLastSync = localOnly.length > 0 ? (result.lastSync || 0) : Date.now();
         await chrome.storage.local.set({
-          capsules: localCapsules,
-          lastSync: Date.now()
+          capsules: merged,
+          lastSync: nextLastSync
         });
         return { downloaded: localCapsules.length };
       }
