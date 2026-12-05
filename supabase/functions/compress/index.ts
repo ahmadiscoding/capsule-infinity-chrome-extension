@@ -435,10 +435,12 @@ serve(async (req: Request) => {
       );
     }
 
-    // Server-side safety cap: truncate to 30K chars
-    if (transcript.length > 30000) {
-      console.log(`✂️ [Transcript] Trimming from ${transcript.length} to 30000 chars for AI processing.`);
-      transcript = transcript.substring(0, 30000);
+    // Server-side safety cap: preserve balanced head + tail above client's 40,055-char max
+    const MAX_TRANSCRIPT_CHARS = 40100;
+    if (transcript.length > MAX_TRANSCRIPT_CHARS) {
+      const half = Math.floor((MAX_TRANSCRIPT_CHARS - 60) / 2);
+      console.log(`✂️ [Transcript] Balancing from ${transcript.length} to ~${MAX_TRANSCRIPT_CHARS} chars (head+tail) for AI processing.`);
+      transcript = `${transcript.slice(0, half)}\n\n[... Middle of conversation omitted for length ...]\n\n${transcript.slice(-half)}`;
     }
 
     // 2. Per-user monthly limit check via SECURITY DEFINER RPC (mandatory for all authenticated users)
