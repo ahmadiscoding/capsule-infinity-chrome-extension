@@ -363,7 +363,16 @@
       return;
     }
 
-    const text = " [System Context]: The following text contains information/context I have saved previously. Please use this as reference context for our conversation: \n\n" + (capsule.content || "");
+    const composedBody = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.composeInjectionText)
+      ? CapsuleResourceTools.composeInjectionText({
+          content: capsule.content || "",
+          includeSummary: capsule.includeSummary,
+          resourcePack: capsule.resourcePack,
+          resourceDigest: capsule.resourceSummary?.text,
+          resourcesDetected: capsule.resourcesDetected
+        })
+      : (capsule.content || "");
+    const text = " [System Context]: The following text contains information/context I have saved previously. Please use this as reference context for our conversation: \n\n" + composedBody;
     const input = findDialogueBox();
 
     if (!input) {

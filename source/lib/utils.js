@@ -23,7 +23,16 @@ const CapsuleUtils = {
     f+=`\n`;
     if (c.tags?.length) f+=`Tags: ${c.tags.join(', ')}\n`;
     f+=`Version: ${c.metadata?.version||c.version||1}\n---\n\n`;
-    return this.formatWithSystemContext(f + c.content);
+    const body = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.composeInjectionText)
+      ? CapsuleResourceTools.composeInjectionText({
+          content: c.content || '',
+          includeSummary: c.includeSummary,
+          resourcePack: c.resourcePack,
+          resourceDigest: c.resourceSummary?.text,
+          resourcesDetected: c.resourcesDetected
+        })
+      : (c.content || '');
+    return this.formatWithSystemContext(f + body);
   },
   formatAttachments(c) { if(!c.attachments?.length)return''; let t='\n\nAttachments:\n'; c.attachments.forEach(a=>{t+=`- ${a.name||'File'} (${a.type||'file'})\n`;}); return t; },
   sanitize(s) { if(!s)return''; const d=document.createElement('div'); d.textContent=s; return d.innerHTML; },
