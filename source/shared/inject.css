@@ -800,3 +800,20 @@
   font-size: 13px !important;
   cursor: pointer !important;
 }
+/* ---- Resources Section in Capture Modal ---- */
+.ci-resources-box { background: rgba(255,255,255,0.03) !important; border: 1px solid rgba(255,255,255,0.09) !important; border-radius: 10px !important; padding: 10px 12px !important; }
+.ci-resources-empty { display: flex !important; align-items: center !important; justify-content: space-between !important; font-size: 12px !important; color: #94a3b8 !important; }
+.ci-resources-list { display: flex !important; flex-direction: column !important; gap: 6px !important; margin-bottom: 8px !important; }
+.ci-resource-row { display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 8px !important; padding: 6px 8px !important; background: rgba(255,255,255,0.04) !important; border-radius: 7px !important; font-size: 11px !important; }
+.ci-resource-info { flex: 1 !important; min-width: 0 !important; }
+.ci-resource-name { font-weight: 600 !important; color: #e2e8f0 !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; }
+.ci-resource-status { font-size: 10px !important; color: #94a3b8 !important; margin-top: 2px !important; }
+.ci-resource-status.ready { color: #34d399 !important; }
+.ci-resource-btn-sm { padding: 4px 8px !important; font-size: 11px !important; border-radius: 6px !important; border: 1px solid rgba(99,102,241,0.4) !important; background: rgba(99,102,241,0.15) !important; color: #a5b4fc !important; cursor: pointer !important; white-space: nowrap !important; }
+.ci-resource-btn-sm:hover { background: rgba(99,102,241,0.28) !important; color: #fff !important; }
+.ci-resource-controls { display: flex !important; flex-direction: column !important; gap: 6px !important; margin-top: 8px !important; padding-top: 8px !important; border-top: 1px solid rgba(255,255,255,0.06) !important; }
+.ci-resource-check { display: flex !important; align-items: center !important; gap: 6px !important; font-size: 11px !important; color: #cbd5e1 !important; cursor: pointer !important; }
+.ci-resource-query-row { display: flex !important; gap: 6px !important; align-items: center !important; }
+.ci-resource-preview { margin-top: 6px !important; font-size: 11px !important; color: #cbd5e1 !important; }
+.ci-resource-preview pre { max-height: 140px !important; overflow-y: auto !important; background: rgba(0,0,0,0.3) !important; padding: 8px !important; border-radius: 6px !important; white-space: pre-wrap !important; font-size: 11px !important; margin: 6px 0 0 !important; }
+.ci-resource-warn { color: #fbbf24 !important; font-size: 10px !important; margin-top: 4px !important; }

@@ -1603,6 +1603,9 @@
       lastMessageSnippet = rawFormatted.slice(-150);
     }
 
+    const defaultResourceQuery = Array.isArray(messagesOrText)
+      ? messagesOrText.filter(m => m && m.role === 'user' && m.content).slice(-3).map(m => m.content.trim()).join(' ').slice(0, 300)
+      : '';
     const conversationUrl = window.location.href.split('#')[0];
     const tailContent = (typeof rawFormatted === 'string') ? rawFormatted.slice(-1000) : (lastMessageSnippet ? lastMessageSnippet.slice(-500) : '');
     const currentFingerprint = getConversationFingerprint(PLATFORM, conversationUrl, messageCount, lastMessageSnippet, firstMessageSnippet, tailContent);
@@ -1624,6 +1627,7 @@
         json: cached.json || [],
         servedBy: cached.servedBy,
         attachments: allAttachments,
+        defaultResourceQuery,
         isFromCache: true
       };
     }
@@ -1760,7 +1764,8 @@
       platform: PLATFORM,
       json: compressedObj.json || [],
       servedBy: aiServedBy,
-      attachments: allAttachments
+      attachments: allAttachments,
+      defaultResourceQuery
     };
   }
 
@@ -1944,6 +1949,30 @@
             <textarea class="ci-form-textarea" id="ci-cap-content" placeholder="Loading content..."></textarea>
             <div class="ci-char-count" id="ci-charcount">${CapsuleUtils.wordCount(currentCapture.compressedContent || currentCapture.content)} words</div>
           </div>
+          <div class="ci-form-group" id="ci-resources-group">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;">
+              <label class="ci-form-label" style="margin:0;">Resources</label>
+              <button type="button" class="ci-resource-btn-sm" id="ci-res-add-btn">+ Add file</button>
+            </div>
+            <input type="file" id="ci-res-file-input" style="display:none;" />
+            <div class="ci-resources-box" id="ci-resources-box">
+              <div id="ci-res-list"></div>
+              <div class="ci-resource-controls" id="ci-res-controls" style="display:none;">
+                <label class="ci-resource-check"><input type="checkbox" id="ci-res-include" disabled /> Include resource summary</label>
+                <label class="ci-resource-check"><input type="checkbox" id="ci-res-link" disabled /> Keep original files on this device</label>
+                <div class="ci-resource-query-row">
+                  <input type="text" class="ci-form-input" id="ci-res-query" maxlength="300" placeholder="Keywords to match in files..." style="padding:5px 8px !important;font-size:11px !important;" />
+                  <button type="button" class="ci-resource-btn-sm" id="ci-res-build">Build summary</button>
+                  <button type="button" class="ci-resource-btn-sm" id="ci-res-clear" style="display:none;">Remove</button>
+                </div>
+                <div id="ci-res-preview-wrap" style="display:none;">
+                  <div id="ci-res-token-info" style="font-size:10px;color:#94a3b8;"></div>
+                  <div class="ci-resource-warn" id="ci-res-warn" style="display:none;"></div>
+                  <details class="ci-resource-preview"><summary style="cursor:pointer;color:#a5b4fc;">Preview resource summary</summary><pre id="ci-res-preview-text"></pre></details>
+                </div>
+              </div>
+            </div>
+          </div>
           <div class="ci-form-group">
             <label class="ci-form-label">Folder</label>
             <select class="ci-form-select" id="ci-cap-folder">
@@ -2025,6 +2054,212 @@
 
     // Load folders
     loadFolders();
+
+    // Resources UI state & handlers
+    const resListEl = overlay.querySelector('#ci-res-list');
+    const resControlsEl = overlay.querySelector('#ci-res-controls');
+    const resIncludeEl = overlay.querySelector('#ci-res-include');
+    const resLinkEl = overlay.querySelector('#ci-res-link');
+    const resQueryEl = overlay.querySelector('#ci-res-query');
+    const resBuildBtn = overlay.querySelector('#ci-res-build');
+    const resClearBtn = overlay.querySelector('#ci-res-clear');
+    const resAddBtn = overlay.querySelector('#ci-res-add-btn');
+    const resFileInput = overlay.querySelector('#ci-res-file-input');
+    const resPreviewWrap = overlay.querySelector('#ci-res-preview-wrap');
+    const resPreviewText = overlay.querySelector('#ci-res-preview-text');
+    const resTokenInfo = overlay.querySelector('#ci-res-token-info');
+    const resWarnEl = overlay.querySelector('#ci-res-warn');
+
+    if (resQueryEl) resQueryEl.value = conv.defaultResourceQuery || '';
+    const classify = (n, m) => (typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.classifyFile(n, m) : 'unsupported');
+    const isTextSupported = (t) => t === 'text' || t === 'markdown' || t === 'code';
+    const fmtBytes = (b) => b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : b >= 1024 ? `${(b / 1024).toFixed(1)} KB` : `${b || 0} B`;
+    const sendMsg = (msg) => new Promise((resolve) => {
+      chrome.runtime.sendMessage(msg, (resp) => {
+        if (chrome.runtime.lastError) resolve({ error: chrome.runtime.lastError.message });
+        else resolve(resp || {});
+      });
+    });
+
+    const resourceItems = (conv.attachments || []).map((a) => {
+      const fType = classify(a.name, a.type);
+      return {
+        name: a.name || 'File',
+        type: fType,
+        size: a.size || 0,
+        hash: a.hash || null,
+        readable: false,
+        tokens: 0,
+        uploadingProgress: ''
+      };
+    });
+    let builtResourcePack = '';
+    let builtResourceTokens = 0;
+    let includeTouchedByUser = false;
+    let pendingReplaceIdx = -1;
+
+    resIncludeEl?.addEventListener('change', () => { includeTouchedByUser = true; });
+
+    function renderResources() {
+      if (!resListEl) return;
+      if (resourceItems.length === 0) {
+        resListEl.innerHTML = '<div class="ci-resources-empty"><span>No resources in this chat</span></div>';
+        if (resControlsEl) resControlsEl.style.display = 'none';
+        if (resIncludeEl) { resIncludeEl.checked = false; resIncludeEl.disabled = true; }
+        if (resLinkEl) { resLinkEl.checked = false; resLinkEl.disabled = true; }
+        return;
+      }
+      if (resControlsEl) resControlsEl.style.display = 'flex';
+      resListEl.innerHTML = `<div class="ci-resources-list">${resourceItems.map((it, idx) => {
+        let statusHtml = '';
+        let actionHtml = '';
+        if (it.uploadingProgress) {
+          statusHtml = `<div class="ci-resource-status">${CapsuleUtils.sanitize(it.uploadingProgress)}</div>`;
+        } else if (!isTextSupported(it.type)) {
+          statusHtml = `<div class="ci-resource-status">Not supported yet (${CapsuleUtils.sanitize(it.type)})</div>`;
+        } else if (it.readable) {
+          statusHtml = `<div class="ci-resource-status ready">Ready (~${it.tokens} tokens)</div>`;
+        } else {
+          statusHtml = `<div class="ci-resource-status">Found ${CapsuleUtils.sanitize(it.name)}, but its contents aren't available. Add it once to include it</div>`;
+          actionHtml = `<button type="button" class="ci-resource-btn-sm ci-res-row-add" data-idx="${idx}">Add file</button>`;
+        }
+        return `<div class="ci-resource-row"><div class="ci-resource-info"><div class="ci-resource-name">${CapsuleUtils.sanitize(it.name)} <span style="color:#64748b;font-weight:400;">(${CapsuleUtils.sanitize(it.type)} · ${fmtBytes(it.size)})</span></div>${statusHtml}</div>${actionHtml}</div>`;
+      }).join('')}</div>`;
+
+      resListEl.querySelectorAll('.ci-res-row-add').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          pendingReplaceIdx = Number(btn.dataset.idx);
+          resFileInput?.click();
+        });
+      });
+
+      const anyReady = resourceItems.some((it) => it.readable && it.hash);
+      if (resIncludeEl) {
+        resIncludeEl.disabled = !anyReady;
+        if (!anyReady) resIncludeEl.checked = false;
+        else if (!includeTouchedByUser) resIncludeEl.checked = true;
+      }
+      if (resLinkEl) {
+        resLinkEl.disabled = !anyReady;
+        if (!anyReady) resLinkEl.checked = false;
+      }
+      if (resBuildBtn) resBuildBtn.disabled = !anyReady;
+    }
+
+    async function uploadFileToVault(file, targetIdx) {
+      const fType = classify(file.name, file.type);
+      let item;
+      if (targetIdx >= 0 && resourceItems[targetIdx]) {
+        item = resourceItems[targetIdx];
+        item.name = file.name;
+        item.type = fType;
+        item.size = file.size;
+      } else {
+        item = { name: file.name, type: fType, size: file.size, hash: null, readable: false, tokens: 0, uploadingProgress: '' };
+        resourceItems.push(item);
+      }
+      if (!isTextSupported(fType)) {
+        item.uploadingProgress = '';
+        renderResources();
+        showToast('Not supported yet (only text, markdown, and code files are supported)', 'info');
+        return;
+      }
+      const maxBytes = typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES : (10 * 1024 * 1024);
+      if (file.size > maxBytes) {
+        item.uploadingProgress = '';
+        renderResources();
+        showToast('File exceeds 10 MB limit', 'error');
+        return;
+      }
+      const uploadId = 'up_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+      item.uploadingProgress = 'Uploading 0%';
+      renderResources();
+      const startRes = await sendMsg({ type: 'RESOURCE_PUT_START', uploadId, meta: { name: file.name, mime: file.type, size: file.size } });
+      if (startRes.error) { item.uploadingProgress = ''; renderResources(); showToast(startRes.error, 'error'); return; }
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      const CHUNK = 512 * 1024;
+      const totalChunks = Math.max(1, Math.ceil(bytes.length / CHUNK));
+      for (let i = 0; i < totalChunks; i++) {
+        const slice = bytes.subarray(i * CHUNK, (i + 1) * CHUNK);
+        let bin = '';
+        for (let j = 0; j < slice.length; j += 8192) {
+          bin += String.fromCharCode.apply(null, slice.subarray(j, j + 8192));
+        }
+        const b64 = btoa(bin);
+        const cRes = await sendMsg({ type: 'RESOURCE_PUT_CHUNK', uploadId, index: i, base64: b64 });
+        if (cRes.error) { item.uploadingProgress = ''; renderResources(); showToast(cRes.error, 'error'); return; }
+        item.uploadingProgress = `Uploading ${Math.round(((i + 1) / totalChunks) * 100)}%`;
+        renderResources();
+      }
+      const endRes = await sendMsg({ type: 'RESOURCE_PUT_END', uploadId });
+      item.uploadingProgress = '';
+      if (endRes.error) { renderResources(); showToast(endRes.error, 'error'); return; }
+      item.hash = endRes.hash;
+      item.readable = !!endRes.readable;
+      item.tokens = endRes.tokens || 0;
+      renderResources();
+    }
+
+    resAddBtn?.addEventListener('click', () => { pendingReplaceIdx = -1; resFileInput?.click(); });
+    resFileInput?.addEventListener('change', async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = '';
+      if (!f) return;
+      await uploadFileToVault(f, pendingReplaceIdx);
+    });
+
+    resBuildBtn?.addEventListener('click', async () => {
+      const hashes = resourceItems.filter((it) => it.readable && it.hash).map((it) => it.hash);
+      if (hashes.length === 0) return;
+      resBuildBtn.disabled = true;
+      resBuildBtn.textContent = 'Building...';
+      const budget = typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.CAPSULE_LIMITS.LAYER1_TOKEN_BUDGET : 2000;
+      const pack = await sendMsg({ type: 'RESOURCE_BUILD_PACK', hashes, query: resQueryEl?.value || '', tokenBudget: budget });
+      resBuildBtn.disabled = false;
+      resBuildBtn.textContent = 'Build summary';
+      if (pack.error) { showToast(pack.error, 'error'); return; }
+      builtResourcePack = pack.markdown || '';
+      builtResourceTokens = pack.tokens || (typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.estimateTokens(builtResourcePack) : 0);
+      if (resPreviewText) resPreviewText.textContent = builtResourcePack;
+      if (resTokenInfo) resTokenInfo.textContent = `Resource summary: ~${builtResourceTokens} tokens`;
+      const warnLim = typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.CAPSULE_LIMITS.WARN_TOKENS : 4000;
+      if (resWarnEl) {
+        if (builtResourceTokens > warnLim) {
+          resWarnEl.textContent = `Warning: summary exceeds ${warnLim} tokens`;
+          resWarnEl.style.display = 'block';
+        } else {
+          resWarnEl.style.display = 'none';
+        }
+      }
+      if (resPreviewWrap) resPreviewWrap.style.display = 'block';
+      if (resClearBtn) resClearBtn.style.display = 'inline-block';
+    });
+
+    resClearBtn?.addEventListener('click', () => {
+      builtResourcePack = '';
+      builtResourceTokens = 0;
+      if (resPreviewText) resPreviewText.textContent = '';
+      if (resPreviewWrap) resPreviewWrap.style.display = 'none';
+      resClearBtn.style.display = 'none';
+    });
+
+    renderResources();
+    (async () => {
+      let changed = false;
+      for (const it of resourceItems) {
+        if (isTextSupported(it.type) && !it.readable) {
+          const found = await sendMsg({ type: 'RESOURCE_FIND', name: it.name, size: it.size });
+          if (found?.found) {
+            it.hash = found.hash;
+            it.readable = true;
+            it.tokens = found.tokens || 0;
+            changed = true;
+          }
+        }
+      }
+      if (changed) renderResources();
+    })();
 
     // Events
     overlay.querySelector('#ci-modal-close').onclick = (e) => { e.stopPropagation(); removeModal(); };
@@ -2108,7 +2343,13 @@
             messageCount: capsuleData.messageCount,
             captureMethod: capsuleData.captureMethod,
             rawTranscript: capsuleData.rawTranscript || capsuleData.rawContent || '',
-            attachments: capsuleData.attachments || []
+            attachments: capsuleData.attachments || [],
+            resourcesDetected: capsuleData.resourcesDetected || [],
+            includeSummary: !!capsuleData.includeSummary,
+            linkFiles: !!capsuleData.linkFiles,
+            resourceIds: capsuleData.resourceIds || [],
+            resourcePack: capsuleData.resourcePack || '',
+            resourceQuery: capsuleData.resourceQuery || ''
           }
         }, (response) => {
           if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
@@ -2189,7 +2430,13 @@
         rawTokens: currentCapture.rawTokens || 0,
         compressedTokens: currentCapture.compressedTokens || 0,
         captureMethod: 'floating-button',
-        attachments: currentCapture.attachments || conv.attachments || []
+        attachments: currentCapture.attachments || conv.attachments || [],
+        resourcesDetected: resourceItems.map(({ name, type, size, hash, readable }) => ({ name, type, size, ...(hash ? { hash } : {}), readable })),
+        includeSummary: !!(resIncludeEl && !resIncludeEl.disabled && resIncludeEl.checked),
+        linkFiles: !!(resLinkEl && !resLinkEl.disabled && resLinkEl.checked),
+        resourceIds: resourceItems.filter((it) => it.hash).map((it) => it.hash),
+        resourcePack: builtResourcePack || '',
+        resourceQuery: resQueryEl ? resQueryEl.value.trim() : ''
       };
 
       let savedCapsule = null;
@@ -2211,6 +2458,9 @@
         showToast('Cloud sync unreachable. Saved locally instead.', 'warning');
       }
 
+      if (capsuleData.linkFiles && capsuleData.resourceIds.length > 0 && savedCapsule?.id) {
+        try { chrome.runtime.sendMessage({ type: 'RESOURCE_LINK', capsuleId: savedCapsule.id, hashes: capsuleData.resourceIds }); } catch (_) {}
+      }
       return savedCapsule || capsuleData;
     }
 
