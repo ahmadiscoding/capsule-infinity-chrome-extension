@@ -425,6 +425,62 @@
     const rect = input.getBoundingClientRect();
     CapsuleAnimation.playInjectPulse(rect);
     showToast('Capsule injected!', 'success');
+    if ((capsule.resourceIds?.length > 0) || (capsule.resourcesDetected?.length > 0)) {
+      showResourceReminderBanner(capsule);
+    }
+  }
+
+  async function showResourceReminderBanner(capsule) {
+    const detected = Array.isArray(capsule.resourcesDetected) ? capsule.resourcesDetected : [];
+    const resIds = Array.isArray(capsule.resourceIds) ? capsule.resourceIds : [];
+    const rawItems = detected.length > 0
+      ? detected.map((r) => ({ name: r.name || 'File', hash: r.hash || null, readable: r.readable !== false }))
+      : resIds.map((h, i) => ({ name: `File ${i + 1}`, hash: h, readable: true }));
+    if (rawItems.length === 0) return;
+
+    const allHashes = Array.from(new Set([...resIds, ...rawItems.map(r => r.hash).filter(Boolean)]));
+    let existingSet = new Set();
+    if (allHashes.length > 0) {
+      const resp = await new Promise((resolve) => {
+        chrome.runtime.sendMessage({ type: 'RESOURCE_HAS', hashes: allHashes }, (r) => {
+          resolve(chrome.runtime.lastError ? { existing: [] } : (r || { existing: [] }));
+        });
+      });
+      existingSet = new Set(resp.existing || []);
+    }
+
+    document.querySelector('.ci-banner-resource')?.remove();
+    let wrapper = document.querySelector('.ci-banner-wrapper');
+    if (!wrapper) {
+      wrapper = document.createElement('div');
+      wrapper.className = 'ci-banner-wrapper';
+      document.body.appendChild(wrapper);
+    }
+
+    const banner = document.createElement('div');
+    banner.className = 'ci-banner ci-banner-resource ci-banner-visible';
+    const totalCount = rawItems.length;
+    const shownItems = rawItems.slice(0, 5);
+
+    const rowsHtml = shownItems.map((it) => {
+      const onDevice = !!(it.hash && existingSet.has(it.hash));
+      const statusText = onDevice ? 'on this device' : (!it.readable ? 'not readable' : 'not on this device');
+      const statusCls = onDevice ? 'on-device' : '';
+      return `<div class="ci-res-banner-row" data-hash="${CapsuleUtils.sanitize(it.hash || '')}" data-name="${CapsuleUtils.sanitize(it.name)}"><span class="ci-res-banner-name">${CapsuleUtils.sanitize(it.name)}</span><span class="ci-res-banner-status ${statusCls}">${statusText}</span><span class="ci-res-banner-actions"></span></div>`;
+    }).join('');
+
+    banner.innerHTML = `
+      <div class="ci-res-banner-head">
+        <span class="ci-banner-text">This capsule used ${totalCount} file(s). Attach them to this chat if the AI needs the originals. Capsule cannot upload files for you silently.</span>
+        <button class="ci-banner-dismiss" id="ci-res-banner-close" aria-label="Dismiss banner">&times;</button>
+      </div>
+      <div class="ci-res-banner-list">${rowsHtml}</div>
+    `;
+    wrapper.appendChild(banner);
+    banner.querySelector('#ci-res-banner-close')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      banner.remove();
+    });
   }
 
   // ============================================================

@@ -817,3 +817,12 @@
 .ci-resource-preview { margin-top: 6px !important; font-size: 11px !important; color: #cbd5e1 !important; }
 .ci-resource-preview pre { max-height: 140px !important; overflow-y: auto !important; background: rgba(0,0,0,0.3) !important; padding: 8px !important; border-radius: 6px !important; white-space: pre-wrap !important; font-size: 11px !important; margin: 6px 0 0 !important; }
 .ci-resource-warn { color: #fbbf24 !important; font-size: 10px !important; margin-top: 4px !important; }
+/* ---- Resource Reminder Banner on Injection ---- */
+.ci-banner-resource { flex-direction: column !important; align-items: stretch !important; max-width: 400px !important; border-left: 4px solid #6366f1 !important; gap: 8px !important; }
+.ci-res-banner-head { display: flex !important; align-items: flex-start !important; justify-content: space-between !important; gap: 8px !important; }
+.ci-res-banner-list { display: flex !important; flex-direction: column !important; gap: 4px !important; font-size: 11px !important; }
+.ci-res-banner-row { display: flex !important; align-items: center !important; justify-content: space-between !important; gap: 6px !important; padding: 4px 6px !important; background: rgba(255,255,255,0.05) !important; border-radius: 6px !important; }
+.ci-res-banner-name { flex: 1 !important; min-width: 0 !important; overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; color: #e2e8f0 !important; }
+.ci-res-banner-status { font-size: 10px !important; color: #94a3b8 !important; white-space: nowrap !important; }
+.ci-res-banner-status.on-device { color: #34d399 !important; }
+.ci-res-banner-actions { display: flex !important; gap: 4px !important; flex-shrink: 0 !important; }
