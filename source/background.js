@@ -84,6 +84,45 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 const activeTransfers = {};
 const activeResourceUploads = {};
 
+function normalizeTabUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    return u.origin + u.pathname;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function recordCapturedForTab(sender, entry) {
+  if (!sender?.tab || !entry?.hash) return;
+  try {
+    if (sender.tab.id != null && chrome.storage?.session) {
+      const sKey = `ciCaptured:${sender.tab.id}`;
+      const sRes = await chrome.storage.session.get(sKey);
+      const prev = Array.isArray(sRes?.[sKey]) ? sRes[sKey] : [];
+      const next = [entry, ...prev.filter(x => x && x.hash !== entry.hash)].slice(0, 50);
+      await chrome.storage.session.set({ [sKey]: next });
+    }
+  } catch (_) {}
+  try {
+    const normUrl = normalizeTabUrl(sender.tab.url);
+    if (normUrl) {
+      const lRes = await chrome.storage.local.get('ciCapturedByUrl');
+      const map = (lRes?.ciCapturedByUrl && typeof lRes.ciCapturedByUrl === 'object') ? { ...lRes.ciCapturedByUrl } : {};
+      const prevList = Array.isArray(map[normUrl]) ? map[normUrl] : [];
+      map[normUrl] = [entry, ...prevList.filter(x => x && x.hash !== entry.hash)].slice(0, 30);
+      const keys = Object.keys(map);
+      if (keys.length > 100) {
+        keys.sort((a, b) => ((map[a]?.[0]?.at || 0) - (map[b]?.[0]?.at || 0)));
+        while (keys.length > 100) {
+          delete map[keys.shift()];
+        }
+      }
+      await chrome.storage.local.set({ ciCapturedByUrl: map });
+    }
+  } catch (_) {}
+}
+
 // Message handler
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   switch (message.type) {
@@ -671,6 +710,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const hash = await CapsuleResourceTools.sha256Hex(buf);
           const existing = await CapsuleVault.getResource(hash);
           if (existing) {
+            await recordCapturedForTab(sender, { hash, name: existing.name || name, size: existing.size ?? blob.size, type: existing.type || fileType, at: Date.now() });
             sendResponse({ hash, readable: !!existing.readable, tokens: existing.tokens || 0 });
             return;
           }
@@ -690,6 +730,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           });
           const chunks = CapsuleResourceTools.splitIntoChunks(text, { fileType });
           await CapsuleVault.putChunks(hash, chunks);
+          await recordCapturedForTab(sender, { hash, name, size: blob.size, type: fileType, at: Date.now() });
           sendResponse({ hash, readable: true, tokens });
         } catch (err) {
           sendResponse({ error: err?.message || 'RESOURCE_PUT_FAILED' });
@@ -751,6 +792,47 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ ok: true });
         } catch (err) {
           sendResponse({ error: err?.message || 'RESOURCE_LINK_FAILED' });
+        }
+      })();
+      return true;
+    }
+
+    case 'RESOURCE_CAPTURED_FOR_TAB': {
+      (async () => {
+        try {
+          const merged = [];
+          const seenHashes = new Set();
+          if (sender?.tab?.id != null && chrome.storage?.session) {
+            const sKey = `ciCaptured:${sender.tab.id}`;
+            const sRes = await chrome.storage.session.get(sKey).catch(() => ({}));
+            for (const item of (Array.isArray(sRes?.[sKey]) ? sRes[sKey] : [])) {
+              if (item?.hash && !seenHashes.has(item.hash)) {
+                seenHashes.add(item.hash);
+                merged.push(item);
+              }
+            }
+          }
+          const normUrl = normalizeTabUrl(message.url || sender?.tab?.url);
+          if (normUrl) {
+            const lRes = await chrome.storage.local.get('ciCapturedByUrl').catch(() => ({}));
+            const list = lRes?.ciCapturedByUrl?.[normUrl];
+            for (const item of (Array.isArray(list) ? list : [])) {
+              if (item?.hash && !seenHashes.has(item.hash)) {
+                seenHashes.add(item.hash);
+                merged.push(item);
+              }
+            }
+          }
+          const files = [];
+          for (const item of merged) {
+            const rec = await CapsuleVault.getResource(item.hash).catch(() => null);
+            if (rec) {
+              files.push({ hash: rec.hash, name: rec.name, type: rec.type, size: rec.size, tokens: rec.tokens || 0 });
+            }
+          }
+          sendResponse({ files });
+        } catch (err) {
+          sendResponse({ files: [], error: err?.message || 'RESOURCE_CAPTURED_FOR_TAB_FAILED' });
         }
       })();
       return true;

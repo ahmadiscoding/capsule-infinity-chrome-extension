@@ -2151,7 +2151,7 @@
         } else if (it.type === 'pdf' || it.type === 'image' || it.type === 'unsupported') {
           statusHtml = `<div class="ci-resource-status">Not supported yet (${CapsuleUtils.sanitize(it.type)})</div>`;
         } else if (it.readable) {
-          const readyLabel = it.fromSiteText ? `Ready (from chat, ~${it.tokens} tokens)` : `Ready (~${it.tokens} tokens)`;
+          const readyLabel = it.fromSiteText ? `Ready (from chat, ~${it.tokens} tokens)` : it.savedOnDevice ? `Ready (saved on this device, ~${it.tokens} tokens)` : `Ready (~${it.tokens} tokens)`;
           statusHtml = `<div class="ci-resource-status ready">${readyLabel}</div>`;
         } else {
           statusHtml = it.type === 'unknown'
@@ -2323,6 +2323,33 @@
               if (it.readable) changed = true;
             }
           }
+        }
+      }
+      const capResp = await sendMsg({ type: 'RESOURCE_CAPTURED_FOR_TAB', url: window.location.href });
+      for (const cf of (Array.isArray(capResp?.files) ? capResp.files : [])) {
+        const existingItem = resourceItems.find((it) => (it.hash && it.hash === cf.hash) || (it.name === cf.name && (it.size || 0) === (cf.size || 0)));
+        if (existingItem) {
+          if (!existingItem.readable) {
+            existingItem.hash = cf.hash;
+            existingItem.type = cf.type || existingItem.type;
+            existingItem.size = cf.size ?? existingItem.size;
+            existingItem.readable = true;
+            existingItem.tokens = cf.tokens || 0;
+            existingItem.savedOnDevice = true;
+            changed = true;
+          }
+        } else {
+          resourceItems.push({
+            name: cf.name,
+            type: cf.type || 'text',
+            size: cf.size || 0,
+            hash: cf.hash,
+            readable: true,
+            tokens: cf.tokens || 0,
+            savedOnDevice: true,
+            uploadingProgress: ''
+          });
+          changed = true;
         }
       }
       if (changed) renderResources();
