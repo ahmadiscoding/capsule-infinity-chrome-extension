@@ -150,6 +150,29 @@ async function runTest(name, fn) {
     assert.strictEqual(cleaned, 'Fix the auth bug in login');
   });
 
+  await runTest('cleanSeedText strips injected capsule wrapper and RESOURCES section', () => {
+    const injected = [
+      '======================================================================',
+      '[CAPSULE INFINITY SYSTEM CONTEXT]',
+      'The text below is an exported snapshot of a historical AI conversation.',
+      '======================================================================',
+      '',
+      '**ACTIVE CAPSULE CONTEXT**',
+      '\u2022 **Status**: In Progress',
+      '\u2022 **User Intent**: Build auth',
+      '',
+      '---',
+      '',
+      '## RESOURCES',
+      '',
+      'Use only the excerpts below. Cite as [file:ref].'
+    ].join('\n');
+    assert.strictEqual(RT.cleanSeedText(injected, 200), '');
+
+    const withQuestion = injected + '\n\nHow do I rotate the JWT secret in Supabase?';
+    assert.strictEqual(RT.cleanSeedText(withQuestion, 200), 'How do I rotate the JWT secret in Supabase?');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 })();

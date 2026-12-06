@@ -1631,12 +1631,14 @@
       lastMessageSnippet = rawFormatted.slice(-150);
     }
 
-    const rawUserTail = Array.isArray(messagesOrText)
-      ? messagesOrText.filter(m => m && m.role === 'user' && m.content).slice(-3).map(m => m.content.trim()).join('\n')
-      : '';
-    const defaultResourceQuery = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.cleanSeedText)
-      ? CapsuleResourceTools.cleanSeedText(rawUserTail, 200)
-      : rawUserTail.slice(0, 200);
+    let defaultResourceQuery = '';
+    if (Array.isArray(messagesOrText)) {
+      const cleanedUserMsgs = messagesOrText
+        .filter(m => m && m.role === 'user' && m.content)
+        .map(m => (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.cleanSeedText) ? CapsuleResourceTools.cleanSeedText(m.content, 0) : m.content.trim())
+        .filter(Boolean);
+      defaultResourceQuery = cleanedUserMsgs.slice(-3).join(' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+    }
     const conversationUrl = window.location.href.split('#')[0];
     const tailContent = (typeof rawFormatted === 'string') ? rawFormatted.slice(-1000) : (lastMessageSnippet ? lastMessageSnippet.slice(-500) : '');
     const currentFingerprint = getConversationFingerprint(PLATFORM, conversationUrl, messageCount, lastMessageSnippet, firstMessageSnippet, tailContent);

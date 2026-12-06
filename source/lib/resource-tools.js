@@ -74,9 +74,70 @@ const CapsuleResourceTools = {
     return raw.filter((t) => t.length >= 2 && !this.STOPWORDS.has(t));
   },
 
-  cleanSeedText(text, maxChars = 200) {
+  stripInjectedCapsule(text) {
     if (!text) return '';
     let s = String(text);
+    const hasWrapper = /\[CAPSULE INFINITY SYSTEM CONTEXT\]|\*\*ACTIVE CAPSULE CONTEXT\*\*|\[System Context\]:\s*The following text contains information\/context I have saved previously/i.test(s);
+    if (hasWrapper) {
+      // Find earliest wrapper start
+      const markers = [
+        /^={10,}\s*\r?\n\[CAPSULE INFINITY SYSTEM CONTEXT\]/m,
+        /\[CAPSULE INFINITY SYSTEM CONTEXT\]/,
+        /\[System Context\]:\s*The following text contains information\/context I have saved previously/i,
+        /\*\*ACTIVE CAPSULE CONTEXT\*\*/
+      ];
+      let startIdx = s.length;
+      for (const re of markers) {
+        const m = s.match(re);
+        if (m && m.index < startIdx) startIdx = m.index;
+      }
+      const before = s.slice(0, startIdx).trim();
+      const rest = s.slice(startIdx);
+      // Look for a clear end of the wrapper + capsule block: a double-newline followed by a line
+      // that is not part of the header, capsule bullets, metadata, or ## RESOURCES section.
+      const restLines = rest.split(/\r?\n/);
+      let inCapsule = true;
+      let inHeaderBox = false;
+      let afterStart = [];
+      const isCapsuleLine = (ln) => {
+        const t = ln.trim();
+        if (!t) return true;
+        if (/^={10,}$/.test(t) || /^-{3,}$/.test(t)) return true;
+        if (/^\[(?:CAPSULE INFINITY SYSTEM CONTEXT|System Context)\]/i.test(t)) return true;
+        if (/^(?:The text below is an exported snapshot|The user is pasting this|has been accomplished so far|previous logic, troubleshooting|to the user's latest prompt)/i.test(t)) return true;
+        if (/^(?:--- Capsule:|Source:|Tags:|Version:|\*\*ACTIVE CAPSULE CONTEXT\*\*|\u2022 \*\*|  - |\* |- |Outline:|### |## RESOURCES|## Files not readable|Use only the excerpts below|Resource summary is not available|Unreadable files)/i.test(t)) return true;
+        if (/^\[[^\]]+:L\d+-\d+\]/.test(t)) return true;
+        return false;
+      };
+      let sawBlankAfterCapsule = false;
+      for (let i = 0; i < restLines.length; i++) {
+        const ln = restLines[i];
+        const t = ln.trim();
+        if (inCapsule) {
+          if (/^={10,}$/.test(t)) { inHeaderBox = !inHeaderBox; continue; }
+          if (inHeaderBox) continue;
+          if (isCapsuleLine(ln)) {
+            sawBlankAfterCapsule = (t === '');
+            continue;
+          }
+          if (sawBlankAfterCapsule) {
+            inCapsule = false;
+            afterStart.push(ln);
+          }
+        } else {
+          afterStart.push(ln);
+        }
+      }
+      s = [before, afterStart.join('\n').trim()].filter(Boolean).join('\n');
+    }
+    // Strip appended ## RESOURCES section if standalone
+    s = s.replace(/(?:\r?\n---\r?\n+)?## RESOURCES[\s\S]*$/i, '');
+    return s;
+  },
+
+  cleanSeedText(text, maxChars = 200) {
+    if (!text) return '';
+    let s = this.stripInjectedCapsule(text);
     // Remove [Uploaded Document: ...] blocks up to [file truncated ...] line or end
     s = s.replace(/\[Uploaded Document:[^\n]*\][\s\S]*?(?:\[file truncated[^\n]*\]|$)/gi, '\n');
     const lines = s.split(/\r?\n/).filter((line) => {
