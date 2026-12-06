@@ -46,6 +46,9 @@ The following information is stored strictly on your local device (`chrome.stora
 * Consent status record indicating whether you have reviewed and accepted the in-product data notice.
 * Authentication tokens (Google OAuth access tokens and Supabase session tokens) held locally to keep you signed in.
 
+<!-- REVIEW: owner -->
+* **Optional Local Resource Vault (IndexedDB)**: If you choose to add files to a capsule or enable the opt-in "Save files I attach to AI chats on this device" setting, supported text, markdown, and code files are stored strictly in your browser's local extension-origin IndexedDB (`capsule_vault`) on your device. Attached raw files and local resource excerpts are never uploaded to our servers or third-party AI providers in this mode.
+
 ---
 
 ## 3. How We Use and Handle Your Data

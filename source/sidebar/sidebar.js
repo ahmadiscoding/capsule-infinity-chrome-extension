@@ -1147,6 +1147,7 @@ console.warn = function(...args) {
     $('#toggleFloatingBtn').classList.toggle('on', settings.showFloatingButton !== false);
     $('#toggleDragDrop').classList.toggle('on', settings.dragDropEnabled !== false);
     $('#toggleAutoSync').classList.toggle('on', settings.autoSync !== false);
+    $('#toggleAutoCaptureFiles')?.classList.toggle('on', settings.autoCaptureFiles === true);
     $('#settingApiUrl').value = result.apiBaseUrl || '';
     $('#settingGoogleClientId').value = result.googleClientId || '';
     $('#settingSupabaseUrl').value = result.supabaseUrl || '';
