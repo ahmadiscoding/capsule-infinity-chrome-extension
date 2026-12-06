@@ -74,6 +74,22 @@ const CapsuleResourceTools = {
     return raw.filter((t) => t.length >= 2 && !this.STOPWORDS.has(t));
   },
 
+  cleanSeedText(text, maxChars = 200) {
+    if (!text) return '';
+    let s = String(text);
+    // Remove [Uploaded Document: ...] blocks up to [file truncated ...] line or end
+    s = s.replace(/\[Uploaded Document:[^\n]*\][\s\S]*?(?:\[file truncated[^\n]*\]|$)/gi, '\n');
+    const lines = s.split(/\r?\n/).filter((line) => {
+      const t = line.trim();
+      if (!t) return false;
+      if (/^\[ATTACHED FILE\b/i.test(t) || /^\[Attached:/i.test(t)) return false;
+      if (!/[\p{L}\p{N}]/u.test(t)) return false;
+      return true;
+    }).map((line) => line.replace(/([^\p{L}\p{N}\s])\1{4,}/gu, ' '));
+    const collapsed = lines.join(' ').replace(/\s+/g, ' ').trim();
+    return maxChars > 0 ? collapsed.slice(0, maxChars) : collapsed;
+  },
+
   normalizeQuery(text) {
     const tokens = this.tokenize(text);
     if (tokens.length === 0) return '';

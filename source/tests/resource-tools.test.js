@@ -136,6 +136,20 @@ async function runTest(name, fn) {
     assert.strictEqual(RT.classifyFile('noext'), 'unknown');
   });
 
+  await runTest('cleanSeedText strips uploaded docs, attached lines, symbol-only lines, and caps length', () => {
+    const raw = [
+      '===========',
+      '[Uploaded Document: big.txt]',
+      'secret document body line',
+      '[file truncated: 100 of 5000 chars]',
+      '[ATTACHED FILE foo.pdf]',
+      'Fix the   auth-----bug in login',
+      '---'
+    ].join('\n');
+    const cleaned = RT.cleanSeedText(raw, 200);
+    assert.strictEqual(cleaned, 'Fix the auth bug in login');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 })();

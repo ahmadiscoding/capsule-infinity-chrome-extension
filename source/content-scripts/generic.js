@@ -1582,7 +1582,10 @@
       titleSrc = document.title || 'Captured Conversation';
     }
 
-    let rawTitle = titleSrc.substring(0, 80).split('\n')[0];
+    const cleanedTitleSrc = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.cleanSeedText)
+      ? CapsuleResourceTools.cleanSeedText(titleSrc, 80)
+      : titleSrc.substring(0, 80).split('\n')[0];
+    let rawTitle = cleanedTitleSrc.substring(0, 80);
     let title = rawTitle.replace(/^(You|Gemini|Claude|ChatGPT|User|Assistant)\s+said:?\s*/i, '').trim();
     if (!title || title.toLowerCase() === 'you said') {
       title = `${CapsuleUtils.getPlatformInfo(PLATFORM).name} Chat`;
@@ -1603,9 +1606,12 @@
       lastMessageSnippet = rawFormatted.slice(-150);
     }
 
-    const defaultResourceQuery = Array.isArray(messagesOrText)
-      ? messagesOrText.filter(m => m && m.role === 'user' && m.content).slice(-3).map(m => m.content.trim()).join(' ').slice(0, 300)
+    const rawUserTail = Array.isArray(messagesOrText)
+      ? messagesOrText.filter(m => m && m.role === 'user' && m.content).slice(-3).map(m => m.content.trim()).join('\n')
       : '';
+    const defaultResourceQuery = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.cleanSeedText)
+      ? CapsuleResourceTools.cleanSeedText(rawUserTail, 200)
+      : rawUserTail.slice(0, 200);
     const conversationUrl = window.location.href.split('#')[0];
     const tailContent = (typeof rawFormatted === 'string') ? rawFormatted.slice(-1000) : (lastMessageSnippet ? lastMessageSnippet.slice(-500) : '');
     const currentFingerprint = getConversationFingerprint(PLATFORM, conversationUrl, messageCount, lastMessageSnippet, firstMessageSnippet, tailContent);
@@ -2073,7 +2079,7 @@
     if (resQueryEl) resQueryEl.value = conv.defaultResourceQuery || '';
     const classify = (n, m) => (typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.classifyFile(n, m) : 'unsupported');
     const isTextSupported = (t) => t === 'text' || t === 'markdown' || t === 'code';
-    const fmtBytes = (b) => b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : b >= 1024 ? `${(b / 1024).toFixed(1)} KB` : `${b || 0} B`;
+    const fmtBytes = (b) => !b ? 'size unknown' : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : b >= 1024 ? `${(b / 1024).toFixed(1)} KB` : `${b} B`;
     const sendMsg = (msg) => new Promise((resolve) => {
       chrome.runtime.sendMessage(msg, (resp) => {
         if (chrome.runtime.lastError) resolve({ error: chrome.runtime.lastError.message });
@@ -2115,12 +2121,14 @@
         let actionHtml = '';
         if (it.uploadingProgress) {
           statusHtml = `<div class="ci-resource-status">${CapsuleUtils.sanitize(it.uploadingProgress)}</div>`;
-        } else if (!isTextSupported(it.type)) {
+        } else if (it.type === 'pdf' || it.type === 'image' || it.type === 'unsupported') {
           statusHtml = `<div class="ci-resource-status">Not supported yet (${CapsuleUtils.sanitize(it.type)})</div>`;
         } else if (it.readable) {
           statusHtml = `<div class="ci-resource-status ready">Ready (~${it.tokens} tokens)</div>`;
         } else {
-          statusHtml = `<div class="ci-resource-status">Found ${CapsuleUtils.sanitize(it.name)}, but its contents aren't available. Add it once to include it</div>`;
+          statusHtml = it.type === 'unknown'
+            ? `<div class="ci-resource-status">Add the file to check if it can be read</div>`
+            : `<div class="ci-resource-status">Found ${CapsuleUtils.sanitize(it.name)}, but its contents aren't available. Add it once to include it</div>`;
           actionHtml = `<button type="button" class="ci-resource-btn-sm ci-res-row-add" data-idx="${idx}">Add file</button>`;
         }
         return `<div class="ci-resource-row"><div class="ci-resource-info"><div class="ci-resource-name">${CapsuleUtils.sanitize(it.name)} <span style="color:#64748b;font-weight:400;">(${CapsuleUtils.sanitize(it.type)} · ${fmtBytes(it.size)})</span></div>${statusHtml}</div>${actionHtml}</div>`;
@@ -2158,7 +2166,7 @@
         item = { name: file.name, type: fType, size: file.size, hash: null, readable: false, tokens: 0, uploadingProgress: '' };
         resourceItems.push(item);
       }
-      if (!isTextSupported(fType)) {
+      if (fType === 'pdf' || fType === 'image' || fType === 'unsupported') {
         item.uploadingProgress = '';
         renderResources();
         showToast('Not supported yet (only text, markdown, and code files are supported)', 'info');
@@ -2248,7 +2256,7 @@
     (async () => {
       let changed = false;
       for (const it of resourceItems) {
-        if (isTextSupported(it.type) && !it.readable) {
+        if ((isTextSupported(it.type) || it.type === 'unknown') && !it.readable) {
           const found = await sendMsg({ type: 'RESOURCE_FIND', name: it.name, size: it.size });
           if (found?.found) {
             it.hash = found.hash;

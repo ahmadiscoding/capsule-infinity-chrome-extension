@@ -698,7 +698,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case 'RESOURCE_FIND': {
       (async () => {
         try {
-          const res = await CapsuleVault.findByNameSize(message.name, message.size);
+          const res = message.size
+            ? await CapsuleVault.findByNameSize(message.name, message.size)
+            : await CapsuleVault.findByName(message.name);
           if (!res) {
             sendResponse({ found: false });
           } else {

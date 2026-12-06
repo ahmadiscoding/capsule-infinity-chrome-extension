@@ -104,6 +104,33 @@ const CapsuleVault = {
     return meta;
   },
 
+  async findByName(name) {
+    if (!name) return null;
+    const db = await this.open();
+    const tx = db.transaction(['resources'], 'readonly');
+    const store = tx.objectStore('resources');
+    let match = null;
+    let count = 0;
+    await new Promise((resolve, reject) => {
+      const req = store.openCursor();
+      req.onsuccess = (e) => {
+        const cursor = e.target.result;
+        if (!cursor) { resolve(); return; }
+        if (cursor.value && cursor.value.name === name) {
+          count++;
+          if (count > 1) { match = null; resolve(); return; }
+          match = cursor.value;
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    });
+    await this._txComplete(tx);
+    if (count !== 1 || !match) return null;
+    const { blob: _omitted, ...meta } = match;
+    return meta;
+  },
+
   async hasResource(hash) {
     const db = await this.open();
     const tx = db.transaction(['resources'], 'readonly');
