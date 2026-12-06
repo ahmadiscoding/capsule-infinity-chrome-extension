@@ -62,7 +62,7 @@ const CapsuleVault = {
     });
   },
 
-  async putResource({ hash, name, type, mime, size, blob, readable, addedAt, tokens }) {
+  async putResource({ hash, name, type, origType, mime, size, blob, readable, addedAt, tokens }) {
     if (!hash) throw new Error('putResource requires hash');
     const db = await this.open();
     const tx = db.transaction(['resources'], 'readwrite');
@@ -73,6 +73,7 @@ const CapsuleVault = {
         hash,
         name: name || 'unnamed',
         type: type || 'unsupported',
+        ...(origType ? { origType } : {}),
         mime: mime || '',
         size: size || (blob ? blob.size : 0) || 0,
         blob: blob || null,

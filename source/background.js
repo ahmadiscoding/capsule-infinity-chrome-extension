@@ -639,8 +639,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         try {
           const name = upload.meta?.name || 'unnamed';
           const mime = upload.meta?.mime || 'application/octet-stream';
-          let fileType = CapsuleResourceTools.classifyFile(name, mime);
-          if (fileType === 'pdf' || fileType === 'image') {
+          const isSiteText = upload.meta?.siteText === true;
+          const origType = upload.meta?.origType || CapsuleResourceTools.classifyFile(name, mime);
+          let fileType = isSiteText ? 'text' : origType;
+          if (!isSiteText && (fileType === 'pdf' || fileType === 'image')) {
             sendResponse({ error: 'UNSUPPORTED_FILE_TYPE', fileType });
             return;
           }
@@ -650,7 +652,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             return;
           }
           const buf = await blob.arrayBuffer();
-          if (fileType === 'unknown') {
+          if (!isSiteText && fileType === 'unknown') {
             const sniff = new Uint8Array(buf, 0, Math.min(8192, buf.byteLength));
             for (let i = 0; i < sniff.length; i++) {
               if (sniff[i] === 0) {
@@ -678,6 +680,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             hash,
             name,
             type: fileType,
+            origType: isSiteText ? origType : undefined,
             mime,
             size: blob.size,
             blob,

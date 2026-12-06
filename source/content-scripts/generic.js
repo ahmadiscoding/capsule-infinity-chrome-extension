@@ -42,6 +42,28 @@
   let injectAttempts = 0;
   const MAX_INJECT_ATTEMPTS = 50;
   let currentCapture = null;
+  const MAX_SITE_TEXT_MAP_BYTES = 20 * 1024 * 1024;
+  const siteExtractedTextMap = new Map();
+  let siteExtractedTextBytes = 0;
+  function recordSiteExtractedText(name, size, rawText) {
+    if (!name || typeof rawText !== 'string' || !rawText.trim()) return;
+    const maxFile = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.CAPSULE_LIMITS?.MAX_FILE_BYTES) || (10 * 1024 * 1024);
+    if (rawText.length > maxFile) return;
+    const key = `${name}|${size || 0}`;
+    if (siteExtractedTextMap.has(key)) {
+      siteExtractedTextBytes -= siteExtractedTextMap.get(key).length;
+      siteExtractedTextMap.delete(key);
+    }
+    while (siteExtractedTextBytes + rawText.length > MAX_SITE_TEXT_MAP_BYTES && siteExtractedTextMap.size > 0) {
+      const oldestKey = siteExtractedTextMap.keys().next().value;
+      siteExtractedTextBytes -= siteExtractedTextMap.get(oldestKey).length;
+      siteExtractedTextMap.delete(oldestKey);
+    }
+    if (siteExtractedTextBytes + rawText.length <= MAX_SITE_TEXT_MAP_BYTES) {
+      siteExtractedTextMap.set(key, rawText);
+      siteExtractedTextBytes += rawText.length;
+    }
+  }
 
   // ============================================================
   // FIND THE INPUT/DIALOGUE BOX — Platform-specific selectors
@@ -697,6 +719,7 @@
             }
 
             // Map extracted_content into parsed transcript (capped per file and per capture)
+            if (typeof att.extracted_content === 'string' && att.extracted_content.trim()) recordSiteExtractedText(attName, attSize, att.extracted_content);
             const inlinedAtt = formatInlinedDoc(attName, att.extracted_content);
             if (inlinedAtt) parts.push(inlinedAtt);
           });
@@ -716,6 +739,7 @@
             if (!allAttachments.some(a => a.name === fName && a.size === fSize)) {
               allAttachments.push(fMeta);
             }
+            if (typeof f.extracted_content === 'string' && f.extracted_content.trim()) recordSiteExtractedText(fName, fSize, f.extracted_content);
             const inlinedFile = formatInlinedDoc(fName, f.extracted_content);
             if (inlinedFile) parts.push(inlinedFile);
           });
@@ -743,6 +767,7 @@
                 allAttachments.push(docMeta);
               }
               const docText = block.extracted_content || block.text || (block.source?.type === 'text' ? block.source.data : '');
+              if (typeof docText === 'string' && docText.trim()) recordSiteExtractedText(docName, docSize, docText);
               const inlinedBlock = formatInlinedDoc(docName, docText);
               if (inlinedBlock) parts.push(inlinedBlock);
             } else if (block.text && typeof block.text === 'string') {
@@ -2124,7 +2149,8 @@
         } else if (it.type === 'pdf' || it.type === 'image' || it.type === 'unsupported') {
           statusHtml = `<div class="ci-resource-status">Not supported yet (${CapsuleUtils.sanitize(it.type)})</div>`;
         } else if (it.readable) {
-          statusHtml = `<div class="ci-resource-status ready">Ready (~${it.tokens} tokens)</div>`;
+          const readyLabel = it.fromSiteText ? `Ready (from chat, ~${it.tokens} tokens)` : `Ready (~${it.tokens} tokens)`;
+          statusHtml = `<div class="ci-resource-status ready">${readyLabel}</div>`;
         } else {
           statusHtml = it.type === 'unknown'
             ? `<div class="ci-resource-status">Add the file to check if it can be read</div>`
@@ -2253,16 +2279,47 @@
     });
 
     renderResources();
+    async function uploadSiteTextToVault(it, text) {
+      const uploadId = 'up_st_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+      const bytes = new TextEncoder().encode(text);
+      const startRes = await sendMsg({ type: 'RESOURCE_PUT_START', uploadId, meta: { name: it.name, mime: 'text/plain', size: bytes.length, origType: it.type, siteText: true } });
+      if (startRes.error) return;
+      const CHUNK = 512 * 1024;
+      const totalChunks = Math.max(1, Math.ceil(bytes.length / CHUNK));
+      for (let i = 0; i < totalChunks; i++) {
+        const slice = bytes.subarray(i * CHUNK, (i + 1) * CHUNK);
+        let bin = '';
+        for (let j = 0; j < slice.length; j += 8192) {
+          bin += String.fromCharCode.apply(null, slice.subarray(j, j + 8192));
+        }
+        const cRes = await sendMsg({ type: 'RESOURCE_PUT_CHUNK', uploadId, index: i, base64: btoa(bin) });
+        if (cRes.error) return;
+      }
+      const endRes = await sendMsg({ type: 'RESOURCE_PUT_END', uploadId });
+      if (!endRes.error && endRes.hash) {
+        it.hash = endRes.hash;
+        it.readable = true;
+        it.tokens = endRes.tokens || 0;
+        it.fromSiteText = true;
+      }
+    }
+
     (async () => {
       let changed = false;
       for (const it of resourceItems) {
-        if ((isTextSupported(it.type) || it.type === 'unknown') && !it.readable) {
+        if (!it.readable) {
           const found = await sendMsg({ type: 'RESOURCE_FIND', name: it.name, size: it.size });
           if (found?.found) {
             it.hash = found.hash;
             it.readable = true;
             it.tokens = found.tokens || 0;
             changed = true;
+          } else {
+            const siteText = siteExtractedTextMap.get(`${it.name}|${it.size || 0}`);
+            if (siteText) {
+              await uploadSiteTextToVault(it, siteText);
+              if (it.readable) changed = true;
+            }
           }
         }
       }

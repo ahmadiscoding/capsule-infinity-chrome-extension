@@ -47,6 +47,17 @@
     const stBefore = await CapsuleVault.stats();
     log(stBefore.resources >= 1 && stBefore.chunks >= chunks.length && stBefore.totalBytes >= blob.size, `stats() before delete: ${JSON.stringify(stBefore)}`);
 
+    const siteText = 'Extracted PDF text from chat.\n'.repeat(100);
+    const siteBlob = new Blob([siteText], { type: 'text/plain' });
+    const siteHash = await CapsuleResourceTools.sha256Hex(await siteBlob.arrayBuffer());
+    await CapsuleVault.putResource({
+      hash: siteHash, name: 'chat-doc.pdf', type: 'text', origType: 'pdf', mime: 'text/plain',
+      size: siteBlob.size, blob: siteBlob, readable: true, tokens: CapsuleResourceTools.estimateTokens(siteText), addedAt: Date.now()
+    });
+    const siteMeta = await CapsuleVault.findByNameSize('chat-doc.pdf', siteBlob.size);
+    log(siteMeta && siteMeta.origType === 'pdf' && siteMeta.type === 'text' && siteMeta.readable === true, 'siteText path stores origType=pdf and readable=true');
+    await CapsuleVault.deleteResource(siteHash);
+
     await CapsuleVault.deleteResource(hash);
     const hasAfter = await CapsuleVault.hasResource(hash);
     const chunksAfter = await CapsuleVault.getChunks(hash);
