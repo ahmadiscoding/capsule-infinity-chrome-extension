@@ -107,7 +107,10 @@ const CapsuleStorage = {
         if (error) throw error;
 
         if (data) {
+          const prevLocal = (await chrome.storage.local.get('capsules'))?.capsules || [];
+          const prevById = new Map(prevLocal.map(c => [c.id, c]));
           const mapped = data.map(row => {
+            const local = prevById.get(row.id);
             let parsed = {};
             try {
               parsed = JSON.parse(row.content);
@@ -139,11 +142,18 @@ const CapsuleStorage = {
                 updatedAt: parsed.updatedAt || new Date(row.created_at).getTime(),
                 version: parsed.version || 1,
                 versionHistory: parsed.versionHistory || []
-              }
+              },
+              ...(local?.resourcePack ? { resourcePack: local.resourcePack } : {}),
+              ...(local?.resourceQuery ? { resourceQuery: local.resourceQuery } : {}),
+              ...(local?.rawTranscript ? { rawTranscript: local.rawTranscript } : {}),
+              ...(local?.rawContent ? { rawContent: local.rawContent } : {})
             };
           });
-          chrome.storage.local.set({ capsules: mapped });
-          return mapped;
+          const serverIds = new Set(mapped.map(c => c.id));
+          const localOnly = prevLocal.filter(c => !serverIds.has(c.id));
+          const merged = [...mapped, ...localOnly];
+          chrome.storage.local.set({ capsules: merged });
+          return merged;
         }
       } catch (e) {
         console.error('[Storage] Supabase fetch capsules failed, falling back to local:', e.message || e.details || JSON.stringify(e));

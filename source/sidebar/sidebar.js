@@ -726,7 +726,45 @@ console.warn = function(...args) {
     const savingsText = capsule.savingsPercent > 0 ? ` (⚡ ${capsule.savingsPercent}% tokens saved)` : '';
     $('#detailWords').textContent = `${words} words${savingsText}`;
     $('#detailDate').textContent = date;
+    renderDetailResources(capsule);
     $('#capsuleDetail').classList.add('open');
+  }
+
+  async function renderDetailResources(capsule) {
+    const box = $('#detailResources');
+    if (!box) return;
+    const detected = Array.isArray(capsule.resourcesDetected) ? capsule.resourcesDetected : [];
+    const resIds = Array.isArray(capsule.resourceIds) ? capsule.resourceIds : [];
+    if (detected.length === 0 && !capsule.includeSummary && !capsule.linkFiles && resIds.length === 0) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+    const allHashes = Array.from(new Set([...resIds, ...detected.map(r => r.hash).filter(Boolean)]));
+    let existingSet = new Set();
+    if (allHashes.length > 0) {
+      const resp = await new Promise((resolve) => {
+        chrome.runtime.sendMessage({ type: 'RESOURCE_HAS', hashes: allHashes }, (r) => resolve(r || { existing: [] }));
+      });
+      existingSet = new Set(resp.existing || []);
+    }
+    const rowsHtml = detected.map((r) => {
+      const isReady = r.hash && existingSet.has(r.hash);
+      const status = isReady ? '<span style="color:#34d399;">Ready</span>' : '<span style="color:#94a3b8;">not on this device</span>';
+      return `<div style="display:flex;justify-content:space-between;padding:3px 0;"><span>${escHtml(r.name || 'File')}</span>${status}</div>`;
+    }).join('');
+    let summaryLine = '';
+    if (capsule.includeSummary) {
+      if (capsule.resourcePack) {
+        const tok = Math.ceil(capsule.resourcePack.length / 4);
+        summaryLine = `<div style="margin-top:6px;color:#cbd5e1;">Summary: included (~${tok} tokens)</div>`;
+      } else {
+        summaryLine = `<div style="margin-top:6px;color:#94a3b8;">Summary: not on this device</div>`;
+      }
+    }
+    const keptCount = capsule.linkFiles ? resIds.filter(h => existingSet.has(h)).length : 0;
+    box.innerHTML = `<div style="font-weight:600;color:#e2e8f0;margin-bottom:6px;">Resources</div>${rowsHtml}${summaryLine}<div style="margin-top:4px;color:#94a3b8;">Original files kept on this device: ${keptCount}</div>`;
+    box.style.display = 'block';
   }
 
   $('#detailBack').addEventListener('click', () => {

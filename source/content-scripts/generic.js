@@ -2424,6 +2424,31 @@
 
       // NOTE: formatWithSystemContext header is only applied on clipboard-copy & injection,
       // NOT on save. The stored capsule content stays clean.
+      let wantInclude = !!(resIncludeEl && !resIncludeEl.disabled && resIncludeEl.checked);
+      let finalQuery = (resQueryEl ? resQueryEl.value.trim() : '') || conv.defaultResourceQuery || '';
+      currentCapture._autoBuildFailed = false;
+      let autoBuildFailed = false;
+      const readyHashes = resourceItems.filter((it) => it.readable && it.hash).map((it) => it.hash);
+      if (wantInclude && !builtResourcePack && readyHashes.length > 0) {
+        try {
+          const budget = typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.CAPSULE_LIMITS.LAYER1_TOKEN_BUDGET : 2000;
+          const pack = await Promise.race([
+            sendMsg({ type: 'RESOURCE_BUILD_PACK', hashes: readyHashes, query: finalQuery, tokenBudget: budget }),
+            new Promise((resolve) => setTimeout(() => resolve({ error: 'TIMEOUT' }), 5000))
+          ]);
+          if (pack && !pack.error && pack.markdown) {
+            builtResourcePack = pack.markdown;
+            builtResourceTokens = pack.tokens || (typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.estimateTokens(builtResourcePack) : 0);
+          } else {
+            autoBuildFailed = true;
+            currentCapture._autoBuildFailed = true;
+          }
+        } catch (_) {
+          autoBuildFailed = true;
+          currentCapture._autoBuildFailed = true;
+        }
+      }
+
       const capsuleData = {
         title,
         content: saveContent,
@@ -2440,11 +2465,12 @@
         captureMethod: 'floating-button',
         attachments: currentCapture.attachments || conv.attachments || [],
         resourcesDetected: resourceItems.map(({ name, type, size, hash, readable }) => ({ name, type, size, ...(hash ? { hash } : {}), readable })),
-        includeSummary: !!(resIncludeEl && !resIncludeEl.disabled && resIncludeEl.checked),
+        includeSummary: wantInclude,
         linkFiles: !!(resLinkEl && !resLinkEl.disabled && resLinkEl.checked),
         resourceIds: resourceItems.filter((it) => it.hash).map((it) => it.hash),
         resourcePack: builtResourcePack || '',
-        resourceQuery: resQueryEl ? resQueryEl.value.trim() : ''
+        resourceQuery: finalQuery,
+
       };
 
       let savedCapsule = null;
@@ -2481,12 +2507,22 @@
 
       try {
         const timeoutPromise = new Promise((_, reject) => 
-          setTimeout(() => reject(new Error('Save timed out (8s)')), 8000)
+          setTimeout(() => reject(new Error('Save timed out (12s)')), 12000)
         );
 
         const saved = await Promise.race([doSave(), timeoutPromise]);
         if (saved) {
-          showSaveSuccessToast(saved);
+          let hudMsg = 'Capsule saved successfully!';
+          if (currentCapture?._autoBuildFailed) {
+            hudMsg = 'Saved. The resource summary could not be built; use Build summary and save again.';
+          } else if (saved.includeSummary && saved.resourcePack) {
+            const tok = (typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.estimateTokens(saved.resourcePack) : 0);
+            const kept = saved.linkFiles ? (saved.resourceIds?.length || 0) : 0;
+            hudMsg = `Saved. Resource summary included (~${tok} tokens). ${kept} file(s) kept on this device.`;
+          } else if (!saved.includeSummary && (!saved.resourcesDetected || saved.resourcesDetected.length === 0)) {
+            hudMsg = 'Saved without resources';
+          }
+          showSaveSuccessToast(saved, hudMsg);
           removeModal();
         } else {
           saveBtn.textContent = 'Save Capsule';
@@ -2506,7 +2542,7 @@
 
       try {
         const timeoutPromise = new Promise((_, reject) => 
-          setTimeout(() => reject(new Error('Save timed out (8s)')), 8000)
+          setTimeout(() => reject(new Error('Save timed out (12s)')), 12000)
         );
 
         const saved = await Promise.race([doSave(), timeoutPromise]);
@@ -2552,7 +2588,7 @@
   // ============================================================
   // TOAST & HUD NOTIFICATIONS
   // ============================================================
-  function showSaveSuccessToast(capsule) {
+  function showSaveSuccessToast(capsule, message = 'Capsule saved successfully!') {
     document.querySelectorAll('.ci-toast').forEach(t => t.remove());
 
     const toast = document.createElement('div');
@@ -2560,7 +2596,7 @@
     toast.innerHTML = `
       <div class="ci-toast-hud-header">
         <span class="ci-toast-hud-icon">\u2705</span>
-        <span class="ci-toast-hud-message">Capsule saved successfully!</span>
+        <span class="ci-toast-hud-message">${CapsuleUtils.sanitize(message)}</span>
       </div>
       <div class="ci-toast-hud-actions">
         <button class="ci-toast-hud-btn ci-toast-copy-btn" id="ci-hud-copy-btn">

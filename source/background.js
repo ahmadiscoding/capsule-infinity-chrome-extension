@@ -753,6 +753,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
 
+    case 'RESOURCE_HAS': {
+      (async () => {
+        try {
+          const hashes = Array.isArray(message.hashes) ? message.hashes : [];
+          const existing = [];
+          for (const h of hashes) {
+            if (h && await CapsuleVault.hasResource(h)) existing.push(h);
+          }
+          sendResponse({ existing });
+        } catch (err) {
+          sendResponse({ existing: [], error: err?.message || 'RESOURCE_HAS_FAILED' });
+        }
+      })();
+      return true;
+    }
+
     case 'RESOURCE_DELETE': {
       (async () => {
         try {
