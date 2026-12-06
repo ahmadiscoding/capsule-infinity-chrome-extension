@@ -122,6 +122,20 @@ async function runTest(name, fn) {
     assert.ok(missingLocal.includes('not available on this device') && missingLocal.includes('a.pdf'));
   });
 
+  await runTest('classifyFile handles broadened extensions, Makefile/Dockerfile, and unknown', () => {
+    assert.strictEqual(RT.classifyFile('notebook.ipynb'), 'text');
+    assert.strictEqual(RT.classifyFile('README.mdx'), 'markdown');
+    assert.strictEqual(RT.classifyFile('Makefile'), 'code');
+    assert.strictEqual(RT.classifyFile('Dockerfile'), 'code');
+    assert.strictEqual(RT.classifyFile('build.kts'), 'code');
+    assert.strictEqual(RT.classifyFile('chip.vhdl'), 'code');
+    assert.strictEqual(RT.classifyFile('CMakeLists.cmake'), 'code');
+    assert.strictEqual(RT.classifyFile('doc.pdf'), 'pdf');
+    assert.strictEqual(RT.classifyFile('pic.png'), 'image');
+    assert.strictEqual(RT.classifyFile('data.xyz'), 'unknown');
+    assert.strictEqual(RT.classifyFile('noext'), 'unknown');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 })();

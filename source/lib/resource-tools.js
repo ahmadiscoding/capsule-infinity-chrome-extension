@@ -25,19 +25,23 @@ const CapsuleResourceTools = {
 
   EXT_GROUPS: {
     markdown: new Set(['md', 'markdown', 'mdx']),
-    text: new Set(['txt', 'log', 'csv', 'tsv', 'ini', 'cfg', 'conf', 'env', 'rtf']),
+    text: new Set(['txt', 'log', 'csv', 'tsv', 'ipynb']),
     code: new Set([
-      'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'java', 'go', 'rs',
-      'c', 'cpp', 'cc', 'h', 'hpp', 'cs', 'rb', 'php', 'swift', 'kt',
-      'scala', 'sh', 'bash', 'zsh', 'ps1', 'sql', 'html', 'htm', 'css',
-      'scss', 'less', 'json', 'jsonc', 'yaml', 'yml', 'toml', 'xml', 'svg'
+      'js', 'jsx', 'ts', 'tsx', 'py', 'java', 'c', 'h', 'cpp', 'hpp', 'cs',
+      'go', 'rs', 'rb', 'php', 'swift', 'kt', 'kts', 'scala', 'lua', 'r', 'm',
+      'sql', 'sh', 'bash', 'zsh', 'bat', 'ps1', 'asm', 's', 'v', 'sv', 'vhd',
+      'vhdl', 'html', 'htm', 'css', 'scss', 'json', 'jsonc', 'yaml', 'yml',
+      'toml', 'ini', 'cfg', 'conf', 'xml', 'tex', 'gradle', 'cmake'
     ]),
+    codeFilenames: new Set(['makefile', 'dockerfile']),
     pdf: new Set(['pdf']),
     image: new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif'])
   },
 
   classifyFile(name = '', mime = '') {
-    const base = String(name || '').trim().toLowerCase();
+    const full = String(name || '').trim().toLowerCase();
+    const base = full.split(/[\\/]/).pop() || '';
+    if (this.EXT_GROUPS.codeFilenames.has(base)) return 'code';
     const dotIdx = base.lastIndexOf('.');
     const ext = dotIdx > 0 ? base.slice(dotIdx + 1) : '';
 
@@ -47,6 +51,7 @@ const CapsuleResourceTools = {
       if (this.EXT_GROUPS.text.has(ext)) return 'text';
       if (this.EXT_GROUPS.pdf.has(ext)) return 'pdf';
       if (this.EXT_GROUPS.image.has(ext)) return 'image';
+      return 'unknown';
     }
 
     const m = String(mime || '').toLowerCase();
@@ -55,7 +60,7 @@ const CapsuleResourceTools = {
     if (m === 'text/markdown' || m === 'text/x-markdown') return 'markdown';
     if (m === 'application/json' || m.includes('javascript') || m.includes('typescript') || m.includes('xml')) return 'code';
     if (m.startsWith('text/')) return 'text';
-    return 'unsupported';
+    return 'unknown';
   },
 
   estimateTokens(text) {

@@ -639,8 +639,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         try {
           const name = upload.meta?.name || 'unnamed';
           const mime = upload.meta?.mime || 'application/octet-stream';
-          const fileType = CapsuleResourceTools.classifyFile(name, mime);
-          if (!['text', 'markdown', 'code'].includes(fileType)) {
+          let fileType = CapsuleResourceTools.classifyFile(name, mime);
+          if (fileType === 'pdf' || fileType === 'image') {
             sendResponse({ error: 'UNSUPPORTED_FILE_TYPE', fileType });
             return;
           }
@@ -650,6 +650,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             return;
           }
           const buf = await blob.arrayBuffer();
+          if (fileType === 'unknown') {
+            const sniff = new Uint8Array(buf, 0, Math.min(8192, buf.byteLength));
+            for (let i = 0; i < sniff.length; i++) {
+              if (sniff[i] === 0) {
+                sendResponse({ error: 'UNSUPPORTED_BINARY_FILE', fileType: 'unknown' });
+                return;
+              }
+            }
+            try {
+              new TextDecoder('utf-8', { fatal: true }).decode(sniff);
+            } catch (_) {
+              sendResponse({ error: 'UNSUPPORTED_BINARY_FILE', fileType: 'unknown' });
+              return;
+            }
+            fileType = 'text';
+          }
           const hash = await CapsuleResourceTools.sha256Hex(buf);
           const existing = await CapsuleVault.getResource(hash);
           if (existing) {
