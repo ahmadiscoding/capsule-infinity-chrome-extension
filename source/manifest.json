@@ -10,7 +10,8 @@
     "contextMenus",
     "unlimitedStorage",
     "identity",
-    "scripting"
+    "scripting",
+    "offscreen"
   ],
   "host_permissions": [
     "https://chatgpt.com/*",

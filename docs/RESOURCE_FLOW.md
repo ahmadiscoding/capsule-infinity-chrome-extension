@@ -24,7 +24,8 @@ How Capsule Infinity handles attached files today.
 
 ## Known limits
 
-- **No OCR yet:** PDFs, images, and non-UTF-8 binaries cannot be read locally unless the site itself exposes extracted text (and images/PDFs are skipped by auto-capture).
+- **No OCR yet:** Scanned PDFs, images, and non-UTF-8 binaries cannot be read locally unless the site itself exposes extracted text (images are skipped by auto-capture; scanned PDFs are marked scanned with no OCR).
+- **Non-Latin PDFs needing CMaps:** Local PDF extraction does not bundle external CMap tables, so some CJK/non-Latin PDFs requiring CMaps may extract imperfectly or fail.
 - **Layer 2 AI digest not built yet:** Summaries use the free, local Layer 1 pack (`buildLayer1Pack` with BM25 + outline within 2,000 tokens).
 - **Re-attach is best effort:** Modern chat apps may ignore synthetic `input[type="file"]` or `drop` events; if a file does not appear in the chat, click **Download** and attach it manually.
 

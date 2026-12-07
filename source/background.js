@@ -87,6 +87,115 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
 const activeTransfers = {};
 const activeResourceUploads = {};
+const activePdfParses = new Set();
+let offscreenIdleTimer = null;
+let offscreenCreatingPromise = null;
+const OFFSCREEN_PDF_PATH = 'offscreen/pdf-parse.html';
+
+async function hasOffscreenDocument() {
+  try {
+    if (chrome.runtime?.getContexts) {
+      const contexts = await chrome.runtime.getContexts({
+        contextTypes: ['OFFSCREEN_DOCUMENT'],
+        documentUrls: [chrome.runtime.getURL(OFFSCREEN_PDF_PATH)]
+      });
+      return Array.isArray(contexts) && contexts.length > 0;
+    }
+    if (chrome.offscreen?.hasDocument) {
+      return await chrome.offscreen.hasDocument();
+    }
+  } catch (_) {}
+  return false;
+}
+
+async function ensureOffscreen() {
+  if (await hasOffscreenDocument()) return true;
+  if (offscreenCreatingPromise) {
+    await offscreenCreatingPromise;
+    return true;
+  }
+  offscreenCreatingPromise = chrome.offscreen.createDocument({
+    url: OFFSCREEN_PDF_PATH,
+    reasons: [chrome.offscreen?.Reason?.WORKERS || 'WORKERS'],
+    justification: 'Run local vendored pdf.js worker to extract text from user-selected PDFs'
+  });
+  try {
+    await offscreenCreatingPromise;
+  } finally {
+    offscreenCreatingPromise = null;
+  }
+  return true;
+}
+
+function scheduleOffscreenIdleClose() {
+  if (offscreenIdleTimer) {
+    clearTimeout(offscreenIdleTimer);
+    offscreenIdleTimer = null;
+  }
+  if (activePdfParses.size > 0) return;
+  offscreenIdleTimer = setTimeout(async () => {
+    offscreenIdleTimer = null;
+    if (activePdfParses.size > 0) return;
+    try {
+      if (await hasOffscreenDocument()) {
+        await chrome.offscreen.closeDocument();
+      }
+    } catch (_) {}
+  }, 60000);
+}
+
+async function setPdfSessionProgress(hash, patch) {
+  if (!hash || !chrome.storage?.session) return;
+  try {
+    const res = await chrome.storage.session.get('ciPdfParseProgress');
+    const map = (res?.ciPdfParseProgress && typeof res.ciPdfParseProgress === 'object') ? { ...res.ciPdfParseProgress } : {};
+    map[hash] = { ...(map[hash] || {}), ...patch, at: Date.now() };
+    const keys = Object.keys(map);
+    if (keys.length > 50) {
+      keys.sort((a, b) => ((map[a]?.at || 0) - (map[b]?.at || 0)));
+      while (keys.length > 50) delete map[keys.shift()];
+    }
+    await chrome.storage.session.set({ ciPdfParseProgress: map });
+  } catch (_) {}
+}
+
+async function getPdfSessionProgress(hash) {
+  if (!hash || !chrome.storage?.session) return null;
+  try {
+    const res = await chrome.storage.session.get('ciPdfParseProgress');
+    return res?.ciPdfParseProgress?.[hash] || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function startPdfParse(hash) {
+  const rec = await CapsuleVault.getResource(hash);
+  if (!rec || !rec.blob) return { error: 'RESOURCE_NOT_FOUND' };
+  if (rec.readable === true && rec.parseStatus === 'ok') {
+    return { ok: true, alreadyParsed: true, status: 'ok', pages: rec.pages || 0, tokens: rec.tokens || 0 };
+  }
+  if (offscreenIdleTimer) {
+    clearTimeout(offscreenIdleTimer);
+    offscreenIdleTimer = null;
+  }
+  activePdfParses.add(hash);
+  await setPdfSessionProgress(hash, { status: 'parsing', page: 0, total: 0, error: '' });
+  await ensureOffscreen();
+  const resp = await new Promise((resolve) => {
+    chrome.runtime.sendMessage({ target: 'offscreen-pdf', type: 'OFFSCREEN_PARSE_PDF', hash }, (r) => {
+      if (chrome.runtime.lastError) resolve({ error: chrome.runtime.lastError.message });
+      else resolve(r || { ok: true });
+    });
+  });
+  if (resp?.error) {
+    activePdfParses.delete(hash);
+    await setPdfSessionProgress(hash, { status: 'failed', error: resp.error });
+    scheduleOffscreenIdleClose();
+    return { error: resp.error };
+  }
+  return { ok: true, status: 'parsing' };
+}
 
 function normalizeTabUrl(rawUrl) {
   try {
@@ -736,7 +845,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               addedAt: Date.now()
             });
             await recordCapturedForTab(sender, { hash, name, size: blob.size, type: 'pdf', at: Date.now() });
-            sendResponse({ hash, readable: false, tokens: 0, parseStatus: 'pending', pages: 0, fileType: 'pdf', deduped: false });
+            const autoParse = blob.size <= CapsuleResourceTools.CAPSULE_LIMITS.PDF_AUTO_PARSE_MAX_BYTES;
+            if (autoParse) {
+              startPdfParse(hash).catch(() => {});
+            }
+            sendResponse({
+              hash,
+              readable: false,
+              tokens: 0,
+              parseStatus: autoParse ? 'parsing' : 'pending',
+              pages: 0,
+              fileType: 'pdf',
+              autoParseStarted: autoParse,
+              deduped: false
+            });
             return;
           }
           if (!isSiteText && fileType === 'unknown') {
@@ -797,7 +919,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           if (!res) {
             sendResponse({ found: false });
           } else {
-            sendResponse({ found: true, hash: res.hash, type: res.type, tokens: res.tokens || 0 });
+            sendResponse({
+              found: true,
+              hash: res.hash,
+              type: res.origType || res.type,
+              readable: !!res.readable,
+              parseStatus: res.parseStatus || (res.readable ? 'ok' : 'pending'),
+              pages: res.pages || 0,
+              tokens: res.tokens || 0
+            });
           }
         } catch (err) {
           sendResponse({ found: false, error: err?.message || 'RESOURCE_FIND_FAILED' });
@@ -813,11 +943,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const files = [];
           for (const h of hashes) {
             const rec = await CapsuleVault.getResource(h);
-            if (rec && rec.readable && rec.blob) {
+            if (rec && rec.readable && (rec.origType === 'pdf' || rec.type === 'pdf')) {
+              const chunks = await CapsuleVault.getChunks(h);
+              if (chunks && chunks.length > 0) {
+                files.push({
+                  name: rec.name,
+                  type: 'pdf',
+                  hash: rec.hash,
+                  readable: true,
+                  chunks,
+                  pagesCount: rec.pages || 0,
+                  bookmarks: rec.outline || []
+                });
+              } else {
+                files.push({ name: rec.name, type: 'pdf', hash: h, readable: false, reason: 'No extracted PDF text' });
+              }
+            } else if (rec && rec.readable && rec.blob) {
               const text = await rec.blob.text();
               files.push({ name: rec.name, type: rec.type, hash: rec.hash, readable: true, text });
             } else {
-              files.push({ name: rec?.name || h, type: rec?.type || 'unsupported', hash: h, readable: false, reason: 'Not in local vault' });
+              const reason = rec?.parseStatus === 'scanned'
+                ? 'Scanned PDF (OCR not supported)'
+                : (rec?.parseStatus === 'failed' ? 'Could not read PDF' : 'Not in local vault');
+              files.push({ name: rec?.name || h, type: rec?.origType || rec?.type || 'unsupported', hash: h, readable: false, reason });
             }
           }
           const budget = message.tokenBudget || CapsuleResourceTools.CAPSULE_LIMITS.LAYER1_TOKEN_BUDGET;
@@ -955,6 +1103,136 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ base64: btoa(bin) });
         } catch (err) {
           sendResponse({ error: err?.message || 'RESOURCE_GET_CHUNK_FAILED' });
+        }
+      })();
+      return true;
+    }
+
+    case 'RESOURCE_PARSE_PDF': {
+      (async () => {
+        try {
+          if (!message.hash) {
+            sendResponse({ error: 'INVALID_HASH' });
+            return;
+          }
+          const result = await startPdfParse(message.hash);
+          sendResponse(result);
+        } catch (err) {
+          sendResponse({ error: err?.message || 'RESOURCE_PARSE_PDF_FAILED' });
+        }
+      })();
+      return true;
+    }
+
+    case 'RESOURCE_PARSE_STATUS': {
+      (async () => {
+        try {
+          const hash = message.hash;
+          if (!hash) {
+            sendResponse({ error: 'INVALID_HASH' });
+            return;
+          }
+          const rec = await CapsuleVault.getResource(hash).catch(() => null);
+          const prog = await getPdfSessionProgress(hash);
+          if (!rec && !prog) {
+            sendResponse({ hash, status: 'missing', readable: false, page: 0, total: 0, pages: 0, tokens: 0 });
+            return;
+          }
+          const status = (rec?.parseStatus && rec.parseStatus !== 'parsing')
+            ? rec.parseStatus
+            : (prog?.status || rec?.parseStatus || (rec?.readable ? 'ok' : 'pending'));
+          sendResponse({
+            hash,
+            status,
+            readable: !!rec?.readable,
+            page: prog?.page || 0,
+            total: prog?.total || rec?.pages || 0,
+            pages: rec?.pages || prog?.pages || 0,
+            tokens: rec?.tokens || prog?.tokens || 0,
+            truncated: !!(rec?.truncated ?? prog?.truncated),
+            error: rec?.parseError || prog?.error || ''
+          });
+        } catch (err) {
+          sendResponse({ error: err?.message || 'RESOURCE_PARSE_STATUS_FAILED' });
+        }
+      })();
+      return true;
+    }
+
+    case 'RESOURCE_PARSE_CANCEL': {
+      (async () => {
+        try {
+          const hash = message.hash;
+          if (!hash) {
+            sendResponse({ error: 'INVALID_HASH' });
+            return;
+          }
+          activePdfParses.delete(hash);
+          await setPdfSessionProgress(hash, { status: 'cancelled' });
+          if (await hasOffscreenDocument()) {
+            await new Promise((resolve) => {
+              chrome.runtime.sendMessage({ target: 'offscreen-pdf', type: 'OFFSCREEN_CANCEL_PDF', hash }, () => {
+                void chrome.runtime.lastError;
+                resolve();
+              });
+            });
+          }
+          const rec = await CapsuleVault.getResource(hash).catch(() => null);
+          if (rec && !rec.readable && (rec.parseStatus === 'parsing' || rec.parseStatus === 'pending')) {
+            await CapsuleVault.updateResource(hash, { parseStatus: 'cancelled' }).catch(() => {});
+          }
+          scheduleOffscreenIdleClose();
+          sendResponse({ ok: true });
+        } catch (err) {
+          sendResponse({ error: err?.message || 'RESOURCE_PARSE_CANCEL_FAILED' });
+        }
+      })();
+      return true;
+    }
+
+    case 'OFFSCREEN_PARSE_PROGRESS': {
+      if (sender.id !== chrome.runtime.id) {
+        sendResponse({ error: 'UNAUTHORIZED' });
+        return false;
+      }
+      (async () => {
+        try {
+          if (message.hash) {
+            await setPdfSessionProgress(message.hash, {
+              status: 'parsing',
+              page: Number(message.page || 0),
+              total: Number(message.total || 0)
+            });
+          }
+          sendResponse({ ok: true });
+        } catch (err) {
+          sendResponse({ error: err?.message || 'PROGRESS_UPDATE_FAILED' });
+        }
+      })();
+      return true;
+    }
+
+    case 'OFFSCREEN_PARSE_DONE': {
+      if (sender.id !== chrome.runtime.id) {
+        sendResponse({ error: 'UNAUTHORIZED' });
+        return false;
+      }
+      (async () => {
+        try {
+          if (message.hash) {
+            activePdfParses.delete(message.hash);
+            await setPdfSessionProgress(message.hash, {
+              status: message.status || 'failed',
+              pages: Number(message.pages || 0),
+              tokens: Number(message.tokens || 0),
+              truncated: !!message.truncated,
+              error: message.error || ''
+            });
+          }
+          scheduleOffscreenIdleClose();
+          sendResponse({ ok: true });
+        } catch (err) {
+          sendResponse({ error: err?.message || 'DONE_UPDATE_FAILED' });
         }
       })();
       return true;
