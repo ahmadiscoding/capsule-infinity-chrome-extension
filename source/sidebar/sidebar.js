@@ -758,6 +758,22 @@ console.warn = function(...args) {
 
   async function renderDetailResources(capsule) {
     const box = $('#detailResources');
+    const packBox = $('#detailResourcePack');
+    if (packBox) {
+      if (capsule.resourcePack) {
+        packBox.innerHTML = `<details style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:8px 10px;"><summary style="cursor:pointer;color:#a5b4fc;font-weight:600;">Resource summary (local, added when you inject)</summary><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0 6px;"><span style="color:#94a3b8;font-size:11px;">This text stays on this device and is not synced.</span><button type="button" class="btn btn-sm btn-secondary" id="detailCopyPack">Copy</button></div><pre id="detailResourcePackText" style="font-family:'SF Mono','Fira Code','Consolas',monospace;font-size:11px;line-height:1.45;max-height:220px;overflow-y:auto;background:rgba(0,0,0,0.35);padding:8px;border-radius:6px;white-space:pre-wrap;word-break:break-word;color:#e2e8f0;margin:0;"></pre></details>`;
+        const pre = packBox.querySelector('#detailResourcePackText');
+        if (pre) pre.textContent = capsule.resourcePack;
+        packBox.querySelector('#detailCopyPack')?.addEventListener('click', async () => {
+          await Utils?.copyToClipboard(capsule.resourcePack);
+          showToast('Resource summary copied!', 'success');
+        });
+        packBox.style.display = 'block';
+      } else {
+        packBox.style.display = 'none';
+        packBox.innerHTML = '';
+      }
+    }
     if (!box) return;
     const detected = Array.isArray(capsule.resourcesDetected) ? capsule.resourcesDetected : [];
     const resIds = Array.isArray(capsule.resourceIds) ? capsule.resourceIds : [];
