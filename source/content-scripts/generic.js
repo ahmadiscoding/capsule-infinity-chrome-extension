@@ -2152,7 +2152,7 @@
               <div id="ci-res-list"></div>
               <div class="ci-resource-controls" id="ci-res-controls" style="display:none;">
                 <label class="ci-resource-check"><input type="checkbox" id="ci-res-include" disabled /> Include resource summary</label>
-                <label class="ci-resource-check"><input type="checkbox" id="ci-res-link" disabled /> Keep original files on this device</label>
+                <label class="ci-resource-check"><input type="checkbox" id="ci-res-link" disabled /> Link these files to this capsule (stays on this device)</label>
                 <div class="ci-resource-query-row">
                   <input type="text" class="ci-form-input" id="ci-res-query" maxlength="300" placeholder="Keywords to match in files..." style="padding:5px 8px !important;font-size:11px !important;" />
                   <button type="button" class="ci-resource-btn-sm" id="ci-res-build">Build summary</button>
@@ -2289,9 +2289,11 @@
     let builtResourcePack = '';
     let builtResourceTokens = 0;
     let includeTouchedByUser = false;
+    let linkTouchedByUser = false;
     let pendingReplaceIdx = -1;
 
     resIncludeEl?.addEventListener('change', () => { includeTouchedByUser = true; });
+    resLinkEl?.addEventListener('change', () => { linkTouchedByUser = true; });
 
     function renderResources() {
       if (!resListEl) return;
@@ -2338,6 +2340,7 @@
       if (resLinkEl) {
         resLinkEl.disabled = !anyReady;
         if (!anyReady) resLinkEl.checked = false;
+        else if (!linkTouchedByUser) resLinkEl.checked = true;
       }
       if (resBuildBtn) resBuildBtn.disabled = !anyReady;
     }
@@ -2746,9 +2749,22 @@
         showToast('Cloud sync unreachable. Saved locally instead.', 'warning');
       }
 
+      const readyCount = resourceItems.filter((it) => it.readable && it.hash).length;
+      let linkResult = { attempted: false, ok: false, linkedCount: 0, readyCount };
       if (capsuleData.linkFiles && capsuleData.resourceIds.length > 0 && savedCapsule?.id) {
-        try { chrome.runtime.sendMessage({ type: 'RESOURCE_LINK', capsuleId: savedCapsule.id, hashes: capsuleData.resourceIds }); } catch (_) {}
+        linkResult.attempted = true;
+        try {
+          const linkResp = await Promise.race([
+            sendMsg({ type: 'RESOURCE_LINK', capsuleId: savedCapsule.id, hashes: capsuleData.resourceIds }),
+            new Promise((r) => setTimeout(() => r({ error: 'TIMEOUT' }), 3000))
+          ]);
+          if (linkResp && linkResp.ok === true && !linkResp.error) {
+            linkResult.ok = true;
+            linkResult.linkedCount = capsuleData.resourceIds.length;
+          }
+        } catch (_) {}
       }
+      currentCapture._linkResult = linkResult;
       const finalSaved = savedCapsule || capsuleData;
       if (typeof ciLog === 'function') {
         ciLog('save', {
@@ -2778,12 +2794,25 @@
         const saved = await Promise.race([doSave(), timeoutPromise]);
         if (saved) {
           let hudMsg = 'Capsule saved successfully!';
+          const lr = currentCapture?._linkResult || { attempted: false, ok: false, linkedCount: 0, readyCount: 0 };
+          const hasSummary = !!(saved.includeSummary && saved.resourcePack);
+          const hasAnyRes = hasSummary || lr.attempted || lr.readyCount > 0;
           if (currentCapture?._autoBuildFailed) {
             hudMsg = 'Saved. The resource summary could not be built; use Build summary and save again.';
-          } else if (saved.includeSummary && saved.resourcePack) {
-            const tok = (typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.estimateTokens(saved.resourcePack) : 0);
-            const kept = saved.linkFiles ? (saved.resourceIds?.length || 0) : 0;
-            hudMsg = `Saved. Resource summary included (~${tok} tokens). ${kept} file(s) kept on this device.`;
+          } else if (hasAnyRes) {
+            const parts = ['Saved.'];
+            if (hasSummary) {
+              const tok = (typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.estimateTokens(saved.resourcePack) : 0);
+              parts.push(`Resource summary included (~${tok} tokens).`);
+            }
+            if (lr.attempted && lr.ok && lr.linkedCount > 0) {
+              parts.push(`${lr.linkedCount} file(s) linked to this capsule.`);
+            } else if (lr.attempted && !lr.ok) {
+              parts.push('Could not link files to this capsule.');
+            } else if (!saved.linkFiles && lr.readyCount > 0) {
+              parts.push(`${lr.readyCount} file(s) are on this device but not linked to this capsule.`);
+            }
+            hudMsg = parts.join(' ');
           } else if (!saved.includeSummary && (!saved.resourcesDetected || saved.resourcesDetected.length === 0)) {
             hudMsg = 'Saved without resources';
           }
