@@ -1029,13 +1029,15 @@ async function syncToServer() {
 
   if (toSync.length === 0) return { synced: 0 };
 
+  const sanitizedCapsules = toSync.map(({ resourcePack, resourceQuery, rawTranscript, rawContent, ...rest }) => rest);
+
   const response = await fetch('/api/sync', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${result.authToken}`
     },
-    body: JSON.stringify({ capsules: toSync })
+    body: JSON.stringify({ capsules: sanitizedCapsules })
   });
 
   if (response.ok) {
