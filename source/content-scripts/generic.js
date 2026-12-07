@@ -511,7 +511,60 @@
     // Animation
     const rect = input.getBoundingClientRect();
     CapsuleAnimation.playInjectPulse(rect);
-    showToast('Capsule injected!', 'success');
+
+    // Shared 400ms insertion check (never blocks or retries)
+    setTimeout(() => {
+      try {
+        const box = findDialogueBox() || input;
+        const currentLen = (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT')
+          ? (box.value || '').length
+          : (box.innerText || box.textContent || '').length;
+        const shortened = text.length > 0 && currentLen < text.length * 0.95;
+        if (typeof ciLog === 'function') {
+          ciLog('insert-check', { insertedLen: text.length, composerLen: currentLen, shortened });
+        }
+        if (shortened) {
+          showToast('The site may have shortened the text. Use Copy and paste, or Download the files.', 'warning');
+        }
+      } catch (_) {}
+    }, 400);
+
+    let triedAttachCount = 0;
+    if (opts.tryAttach === true) {
+      const detectedList = Array.isArray(capsule.resourcesDetected) ? capsule.resourcesDetected : [];
+      const idList = Array.isArray(capsule.resourceIds) ? capsule.resourceIds : [];
+      const candidateSpecs = [];
+      const seenSpecHash = new Set();
+      for (const r of detectedList) {
+        if (r?.hash && !seenSpecHash.has(r.hash)) {
+          seenSpecHash.add(r.hash);
+          candidateSpecs.push({ hash: r.hash, name: r.name || 'file' });
+        }
+      }
+      for (let i = 0; i < idList.length; i++) {
+        const h = idList[i];
+        if (h && !seenSpecHash.has(h)) {
+          seenSpecHash.add(h);
+          candidateSpecs.push({ hash: h, name: `File ${i + 1}` });
+        }
+      }
+      if (candidateSpecs.length > 0) {
+        const hasResp = await sendBgMessage({ type: 'RESOURCE_HAS', hashes: candidateSpecs.map((s) => s.hash) });
+        const existingSet = new Set(Array.isArray(hasResp?.existing) ? hasResp.existing : []);
+        const onDeviceSpecs = candidateSpecs.filter((s) => existingSet.has(s.hash));
+        if (onDeviceSpecs.length > 0) {
+          const res = await attemptAttachFiles(onDeviceSpecs);
+          triedAttachCount = res.attemptedCount || 0;
+        }
+      }
+    }
+
+    if (triedAttachCount > 0) {
+      showToast(`Inserted. Tried to attach ${triedAttachCount} file(s). If you do not see them in the chat, use Download in the banner.`, 'info');
+    } else {
+      showToast('Capsule injected!', 'success');
+    }
+
     const hasBannerResources = (capsule.resourceIds?.length > 0) || (capsule.resourcesDetected?.length > 0);
     let bannerShown = false;
     let bannerReason = hasBannerResources ? 'banner-aborted' : 'no-resources';
@@ -523,7 +576,7 @@
       ciLog('inject', {
         path: sourcePath,
         capsuleId: String(capsule.id || id || '').slice(0, 8),
-        includeSummary: !!capsule.includeSummary,
+        includeSummary: effectiveIncludeSummary,
         packLen: (capsule.resourcePack || '').length,
         idsCount: (capsule.resourceIds || []).length,
         detectedCount: (capsule.resourcesDetected || []).length,
@@ -532,6 +585,76 @@
         reason: bannerReason
       });
     }
+    return { ok: true, triedAttachCount };
+  }
+
+  const sendBgMessage = (msg) => new Promise((resolve) => {
+    chrome.runtime.sendMessage(msg, (r) => resolve(chrome.runtime.lastError ? { error: chrome.runtime.lastError.message } : (r || {})));
+  });
+
+  async function fetchVaultFile(hash, fallbackName) {
+    const start = await sendBgMessage({ type: 'RESOURCE_GET_START', hash });
+    if (start.error) throw new Error(start.error);
+    const parts = [];
+    for (let i = 0; i < start.chunkCount; i++) {
+      const ch = await sendBgMessage({ type: 'RESOURCE_GET_CHUNK', hash, index: i });
+      if (ch.error) throw new Error(ch.error);
+      const bin = atob(ch.base64 || '');
+      const bytes = new Uint8Array(bin.length);
+      for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+      parts.push(bytes);
+    }
+    return new File(parts, start.name || fallbackName || 'file', { type: start.mime || 'text/plain' });
+  }
+
+  async function attemptAttachFiles(fileSpecs) {
+    const MAX_ATTACH_FILES = 3;
+    const MAX_ATTACH_BYTES = 25 * 1024 * 1024;
+    const specs = Array.isArray(fileSpecs) ? fileSpecs.slice(0, MAX_ATTACH_FILES) : [];
+    const fetched = [];
+    for (const spec of specs) {
+      if (!spec?.hash) continue;
+      try {
+        const f = await fetchVaultFile(spec.hash, spec.name);
+        if (f && f.size <= MAX_ATTACH_BYTES) fetched.push(f);
+      } catch (_) {}
+    }
+    if (fetched.length === 0) {
+      return { attemptedCount: 0, manualCount: specs.length, method: 'none', inputFound: false };
+    }
+
+    const fileInput = document.querySelector('input[type="file"]');
+    const dt = new DataTransfer();
+    let method = 'none';
+    let attachedFiles = [];
+    let manualCount = 0;
+
+    if (fileInput) {
+      const allowMulti = !!fileInput.multiple;
+      attachedFiles = allowMulti ? fetched : fetched.slice(0, 1);
+      manualCount = fetched.length - attachedFiles.length;
+      for (const f of attachedFiles) dt.items.add(f);
+      fileInput.files = dt.files;
+      fileInput.dispatchEvent(new Event('input', { bubbles: true }));
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+      method = 'input';
+    } else {
+      const composer = findDialogueBox();
+      if (composer) {
+        attachedFiles = fetched;
+        for (const f of attachedFiles) dt.items.add(f);
+        composer.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        method = 'drop';
+      } else {
+        manualCount = fetched.length;
+      }
+    }
+
+    const totalSize = attachedFiles.reduce((s, f) => s + (f.size || 0), 0);
+    const logPayload = { host: location.hostname, method, size: totalSize, count: attachedFiles.length, inputFound: !!fileInput };
+    console.log('[CI-REATTACH]', logPayload);
+    if (typeof ciLog === 'function') ciLog('reattach', logPayload);
+    return { attemptedCount: attachedFiles.length, manualCount, method, inputFound: !!fileInput };
   }
 
   async function showResourceReminderBanner(capsule) {
@@ -590,25 +713,6 @@
       banner.remove();
     });
 
-    const sendMsgBanner = (msg) => new Promise((resolve) => {
-      chrome.runtime.sendMessage(msg, (r) => resolve(chrome.runtime.lastError ? { error: chrome.runtime.lastError.message } : (r || {})));
-    });
-
-    async function fetchVaultFile(hash, fallbackName) {
-      const start = await sendMsgBanner({ type: 'RESOURCE_GET_START', hash });
-      if (start.error) throw new Error(start.error);
-      const parts = [];
-      for (let i = 0; i < start.chunkCount; i++) {
-        const ch = await sendMsgBanner({ type: 'RESOURCE_GET_CHUNK', hash, index: i });
-        if (ch.error) throw new Error(ch.error);
-        const bin = atob(ch.base64 || '');
-        const bytes = new Uint8Array(bin.length);
-        for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
-        parts.push(bytes);
-      }
-      return new File(parts, start.name || fallbackName || 'file', { type: start.mime || 'text/plain' });
-    }
-
     banner.querySelectorAll('.ci-res-download').forEach((btn) => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -632,25 +736,12 @@
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
         try {
-          const file = await fetchVaultFile(btn.dataset.hash, btn.dataset.name);
-          const dt = new DataTransfer();
-          dt.items.add(file);
-          const fileInput = document.querySelector('input[type="file"]');
-          let method = 'none';
-          if (fileInput) {
-            fileInput.files = dt.files;
-            fileInput.dispatchEvent(new Event('input', { bubbles: true }));
-            fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-            method = 'input';
+          const res = await attemptAttachFiles([{ hash: btn.dataset.hash, name: btn.dataset.name }]);
+          if (res.attemptedCount > 0) {
+            showToast(`Tried to attach ${btn.dataset.name}. If you do not see it in the chat, use Download and attach it manually.`, 'info');
           } else {
-            const composer = findDialogueBox();
-            if (composer) {
-              composer.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
-              method = 'drop';
-            }
+            showToast('Could not read file from device vault. Use Download instead.', 'error');
           }
-          console.log('[CI-REATTACH]', { host: location.hostname, method, size: file.size, inputFound: !!fileInput });
-          showToast(`Tried to attach ${file.name}. If you do not see it in the chat, use Download and attach it manually.`, 'info');
         } catch (err) {
           showToast(err?.message || 'Re-attach failed', 'error');
         }
@@ -3568,14 +3659,22 @@
   // ============================================================
   // LISTEN FOR MESSAGES
   // ============================================================
-  chrome.runtime.onMessage.addListener((message) => {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === 'CONTEXT_CAPTURE') {
       if (message.selectionText) {
         showCaptureModal({ title: 'Selected Text', content: message.selectionText, messageCount: 1, platform: PLATFORM });
       } else handleCapture();
+      sendResponse({ ok: true });
+      return false;
     }
     if (message.type === 'INJECT_CAPSULE') {
-      injectCapsuleById(message.capsuleId, 'message-inject');
+      injectCapsuleById(message.capsuleId, {
+        sourcePath: message.sourcePath || 'message-inject',
+        mode: message.mode,
+        tryAttach: !!message.tryAttach
+      });
+      sendResponse({ ok: true });
+      return false;
     }
   });
 
@@ -3635,5 +3734,5 @@
 
   // Expose for sidebar/other scripts
   window.__capsuleInfinityPlatform = PLATFORM;
-  window.__capsuleInfinityInject = injectCapsuleById;
+  window.__capsuleInfinityInject = (id, opts) => injectCapsuleById(id, opts);
 })();

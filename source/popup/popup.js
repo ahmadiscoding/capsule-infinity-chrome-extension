@@ -308,11 +308,22 @@ console.warn = function(...args) {
             </div>
           </div>
           <div class="capsule-actions-popup">
+            <button class="capsule-action-btn" title="Insert into active AI chat" data-action="use-in-chat" data-id="${c.id}" style="width:auto;padding:0 7px;font-size:10px;font-weight:600;background:#6366f1;color:#fff;">Use in chat</button>
             <button class="capsule-action-btn" title="Copy content" data-action="copy" data-id="${c.id}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg></button>
             <button class="capsule-action-btn danger" title="Delete" data-action="delete" data-id="${c.id}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg></button>
           </div>
         </div>`;
     }).join('');
+
+    // Use in chat button handler
+    container.querySelectorAll('[data-action="use-in-chat"]').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (Utils?.useCapsuleInChat) {
+          await Utils.useCapsuleInChat(btn.dataset.id, btn, showToast);
+        }
+      });
+    });
 
     // Copy button handler
     container.querySelectorAll('[data-action="copy"]').forEach(btn => {

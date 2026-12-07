@@ -205,6 +205,82 @@ const CapsuleUtils = {
     window.open(url, "_blank");
   },
   detectPlatform() { const u=window.location.href; if(u.includes('chatgpt.com'))return'chatgpt';if(u.includes('claude.ai'))return'claude';if(u.includes('gemini.google.com'))return'gemini';if(u.includes('deepseek.com'))return'deepseek';if(u.includes('mail.google.com'))return'gmail';if(u.includes('copilot.microsoft.com'))return'copilot';if(u.includes('perplexity.ai'))return'perplexity';if(u.includes('poe.com'))return'poe';if(u.includes('phind.com'))return'phind';if(u.includes('you.com'))return'you';if(u.includes('kagi.com'))return'kagi';return'unknown'; },
+  isSupportedAISiteUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    try {
+      const manifest = chrome?.runtime?.getManifest ? chrome.runtime.getManifest() : null;
+      const scripts = Array.isArray(manifest?.content_scripts) ? manifest.content_scripts : [];
+      const patterns = [];
+      for (const entry of scripts) {
+        if (Array.isArray(entry.js) && entry.js.some((p) => p.endsWith('generic.js')) && Array.isArray(entry.matches)) {
+          patterns.push(...entry.matches);
+        }
+      }
+      for (const pat of patterns) {
+        const escaped = pat.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+        if (new RegExp(`^${escaped}$`).test(url)) return true;
+      }
+    } catch (_) {}
+    return false;
+  },
+  async useCapsuleInChat(capsuleId, anchorEl, showToastFn) {
+    const toast = typeof showToastFn === 'function' ? showToastFn : () => {};
+    let capsule = null;
+    try {
+      if (typeof CapsuleStorage !== 'undefined' && CapsuleStorage.getCapsule) {
+        capsule = await CapsuleStorage.getCapsule(capsuleId);
+      }
+    } catch (_) {}
+    if (!capsule) {
+      toast('Capsule not found', 'error');
+      return false;
+    }
+    const hasPack = !!(capsule.resourcePack && String(capsule.resourcePack).trim());
+    const mode = hasPack ? await this.chooseCopyMode(anchorEl, capsule) : 'context';
+    if (!mode) return false;
+
+    let sent = false;
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (tab?.id && tab?.url && this.isSupportedAISiteUrl(tab.url)) {
+        sent = await new Promise((resolve) => {
+          chrome.tabs.sendMessage(
+            tab.id,
+            { type: 'INJECT_CAPSULE', capsuleId: capsule.id, mode, tryAttach: true, sourcePath: 'use-in-chat' },
+            (resp) => {
+              if (chrome.runtime.lastError || resp?.error) resolve(false);
+              else resolve(true);
+            }
+          );
+        });
+      }
+    } catch (_) {
+      sent = false;
+    }
+
+    if (sent) {
+      toast('Sent to chat!', 'success');
+      return true;
+    }
+
+    const copyText = this.formatCapsuleForClipboard(capsule, { includeResources: mode === 'both' });
+    await this.copyToClipboard(copyText);
+    if (typeof ciLog === 'function') {
+      ciLog('inject', {
+        path: 'use-in-chat-fallback-copy',
+        capsuleId: String(capsule.id || '').slice(0, 8),
+        includeSummary: mode === 'both',
+        packLen: (capsule.resourcePack || '').length,
+        idsCount: (capsule.resourceIds || []).length,
+        detectedCount: (capsule.resourcesDetected || []).length,
+        composeUsed: typeof CapsuleResourceTools !== 'undefined',
+        bannerShown: false,
+        reason: 'no-supported-tab-copied'
+      });
+    }
+    toast('Open a supported AI chat to insert it directly. Copied instead.', 'info');
+    return true;
+  },
   async copyToClipboard(text) { try{await navigator.clipboard.writeText(text);return true;}catch{const ta=document.createElement('textarea');ta.value=text;ta.style.cssText='position:fixed;left:-9999px';document.body.appendChild(ta);ta.select();document.execCommand('copy');document.body.removeChild(ta);return true;} }
 };
 if(typeof window!=='undefined'){window.CapsuleUtils=CapsuleUtils;window.ciLog=ciLog;}

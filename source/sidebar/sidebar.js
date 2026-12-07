@@ -620,6 +620,7 @@ console.warn = function(...args) {
             </div>
           </div>
           <div class="capsule-item-actions">
+            <button class="btn btn-primary" data-action="use-in-chat" data-id="${c.id}" title="Insert into active AI chat" style="padding:3px 7px;font-size:10px;border-radius:5px;white-space:nowrap;">Use in chat</button>
             <button class="capsule-act-btn" data-action="copy" data-id="${c.id}" title="Copy">📋</button>
             <button class="capsule-act-btn" data-action="edit" data-id="${c.id}" title="Edit">✏️</button>
             <button class="capsule-act-btn" data-action="delete" data-id="${c.id}" title="Delete">🗑</button>
@@ -637,6 +638,14 @@ console.warn = function(...args) {
     });
 
     // Action buttons
+    container.querySelectorAll('[data-action="use-in-chat"]').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (Utils?.useCapsuleInChat) {
+          await Utils.useCapsuleInChat(btn.dataset.id, btn, showToast);
+        }
+      });
+    });
     container.querySelectorAll('[data-action="copy"]').forEach(btn => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -824,6 +833,12 @@ console.warn = function(...args) {
   $('#detailBack').addEventListener('click', () => {
     $('#capsuleDetail').classList.remove('open');
     state.currentCapsuleId = null;
+  });
+
+  $('#detailUseInChat')?.addEventListener('click', async () => {
+    if (state.currentCapsuleId && Utils?.useCapsuleInChat) {
+      await Utils.useCapsuleInChat(state.currentCapsuleId, $('#detailUseInChat'), showToast);
+    }
   });
 
   $('#detailCopy').addEventListener('click', async () => {
