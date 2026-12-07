@@ -10,6 +10,7 @@
 
   let enabled = false;
   let listenersAttached = false;
+  let capturing = false;
 
   function showLocalToast(name) {
     const toast = document.createElement('div');
@@ -37,78 +38,121 @@
     if (typeof ciLog === 'function') ciLog(tag, data);
   };
 
+  async function isUnknownUtf8Text(file) {
+    try {
+      const headBuf = await file.slice(0, Math.min(8192, file.size || 0)).arrayBuffer();
+      const sniff = new Uint8Array(headBuf);
+      for (let i = 0; i < sniff.length; i++) {
+        if (sniff[i] === 0) return false;
+      }
+      new TextDecoder('utf-8', { fatal: true }).decode(sniff);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function handleFiles(fileList, eventType = 'unknown') {
     if (!enabled || !fileList || fileList.length === 0) {
       if (fileList?.length) diagLog('auto-capture', { eventType, size: fileList[0]?.size || 0, accepted: false, reason: 'disabled' });
       return;
     }
-    if (typeof CapsuleResourceTools === 'undefined') return;
-    const maxBytes = CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES;
-    for (const file of Array.from(fileList)) {
-      if (!file || file.size > maxBytes) {
-        diagLog('auto-capture', { eventType, size: file?.size || 0, accepted: false, reason: 'exceeds-max-bytes' });
-        continue;
-      }
-      const fType = CapsuleResourceTools.classifyFile(file.name, file.type);
-      if (!['text', 'markdown', 'code', 'unknown'].includes(fType)) {
-        diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: `unsupported-${fType}` });
-        continue;
-      }
-      try {
-        const uploadId = 'up_ac_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
-        const startRes = await sendMsg({ type: 'RESOURCE_PUT_START', uploadId, meta: { name: file.name, mime: file.type, size: file.size } });
-        if (startRes.error) {
-          diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'put-start-error' });
-          continue;
-        }
-        const buf = await file.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        const CHUNK = 512 * 1024;
-        const totalChunks = Math.max(1, Math.ceil(bytes.length / CHUNK));
-        let failed = false;
-        for (let i = 0; i < totalChunks; i++) {
-          const slice = bytes.subarray(i * CHUNK, (i + 1) * CHUNK);
-          let bin = '';
-          for (let j = 0; j < slice.length; j += 8192) {
-            bin += String.fromCharCode.apply(null, slice.subarray(j, j + 8192));
-          }
-          const cRes = await sendMsg({ type: 'RESOURCE_PUT_CHUNK', uploadId, index: i, base64: btoa(bin) });
-          if (cRes.error) { failed = true; break; }
-        }
-        if (failed) {
-          diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'put-chunk-error' });
-          continue;
-        }
-        const endRes = await sendMsg({ type: 'RESOURCE_PUT_END', uploadId });
-        if (!endRes.error && endRes.hash) {
-          diagLog('auto-capture', { eventType, size: file.size || 0, accepted: true, reason: 'saved' });
-          showLocalToast(file.name);
-        } else {
-          diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'put-end-error' });
-        }
-      } catch (_) {
-        diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'exception' });
-      }
+    if (capturing) {
+      diagLog('auto-capture', { eventType, size: fileList[0]?.size || 0, accepted: false, reason: 'busy' });
+      return;
     }
+    if (typeof CapsuleResourceTools === 'undefined') return;
+    capturing = true;
+    try {
+      const maxBytes = CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES;
+      const CHUNK = 512 * 1024;
+      for (const file of Array.from(fileList)) {
+        try {
+          if (!file || file.size > maxBytes) {
+            diagLog('auto-capture', { eventType, size: file?.size || 0, accepted: false, reason: 'exceeds-max-bytes' });
+            continue;
+          }
+          const fType = CapsuleResourceTools.classifyFile(file.name, file.type);
+          if (!['text', 'markdown', 'code', 'unknown'].includes(fType)) {
+            diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: `unsupported-${fType}` });
+            continue;
+          }
+          if (fType === 'unknown' && !(await isUnknownUtf8Text(file))) {
+            diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'unsupported-binary' });
+            continue;
+          }
+          const uploadId = 'up_ac_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+          const startRes = await sendMsg({ type: 'RESOURCE_PUT_START', uploadId, meta: { name: file.name, mime: file.type, size: file.size } });
+          if (startRes.error) {
+            diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'put-start-error' });
+            continue;
+          }
+          const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK));
+          let failed = false;
+          for (let i = 0; i < totalChunks; i++) {
+            const sliceBuf = await file.slice(i * CHUNK, (i + 1) * CHUNK).arrayBuffer();
+            const slice = new Uint8Array(sliceBuf);
+            let bin = '';
+            for (let j = 0; j < slice.length; j += 8192) {
+              bin += String.fromCharCode.apply(null, slice.subarray(j, j + 8192));
+            }
+            const cRes = await sendMsg({ type: 'RESOURCE_PUT_CHUNK', uploadId, index: i, base64: btoa(bin) });
+            if (cRes.error) { failed = true; break; }
+            if (i + 1 < totalChunks) await new Promise((r) => setTimeout(r, 0));
+          }
+          if (failed) {
+            diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'put-chunk-error' });
+            continue;
+          }
+          const endRes = await sendMsg({ type: 'RESOURCE_PUT_END', uploadId });
+          if (!endRes.error && endRes.hash) {
+            diagLog('auto-capture', { eventType, size: file.size || 0, accepted: true, reason: 'saved' });
+            showLocalToast(file.name);
+          } else {
+            diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'put-end-error' });
+          }
+        } catch (_) {
+          diagLog('auto-capture', { eventType, size: file?.size || 0, accepted: false, reason: 'exception' });
+        }
+      }
+    } catch (_) {
+      diagLog('auto-capture', { eventType, size: 0, accepted: false, reason: 'handler-exception' });
+    } finally {
+      capturing = false;
+    }
+  }
+
+  function scheduleCapture(files, eventType) {
+    try {
+      const snapshot = files ? Array.from(files) : [];
+      if (snapshot.length === 0) return;
+      setTimeout(() => { handleFiles(snapshot, eventType); }, 0);
+    } catch (_) {}
   }
 
   function attachListeners() {
     if (listenersAttached) return;
     listenersAttached = true;
     document.addEventListener('change', (e) => {
-      if (!enabled) return;
-      const t = e.target;
-      if (t && t.tagName === 'INPUT' && t.type === 'file' && t.files?.length) {
-        handleFiles(t.files, 'change');
-      }
+      try {
+        if (!enabled) return;
+        const t = e.target;
+        if (t && t.tagName === 'INPUT' && t.type === 'file' && t.id !== 'ci-res-file-input' && t.files?.length) {
+          scheduleCapture(t.files, 'change');
+        }
+      } catch (_) {}
     }, true);
     document.addEventListener('drop', (e) => {
-      if (!enabled) return;
-      if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files, 'drop');
+      try {
+        if (!enabled) return;
+        if (e.dataTransfer?.files?.length) scheduleCapture(e.dataTransfer.files, 'drop');
+      } catch (_) {}
     }, true);
     document.addEventListener('paste', (e) => {
-      if (!enabled) return;
-      if (e.clipboardData?.files?.length) handleFiles(e.clipboardData.files, 'paste');
+      try {
+        if (!enabled) return;
+        if (e.clipboardData?.files?.length) scheduleCapture(e.clipboardData.files, 'paste');
+      } catch (_) {}
     }, true);
   }
 
