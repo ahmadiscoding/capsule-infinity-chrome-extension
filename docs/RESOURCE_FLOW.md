@@ -27,3 +27,11 @@ How Capsule Infinity handles attached files today.
 - **No OCR yet:** PDFs, images, and non-UTF-8 binaries cannot be read locally unless the site itself exposes extracted text (and images/PDFs are skipped by auto-capture).
 - **Layer 2 AI digest not built yet:** Summaries use the free, local Layer 1 pack (`buildLayer1Pack` with BM25 + outline within 2,000 tokens).
 - **Re-attach is best effort:** Modern chat apps may ignore synthetic `input[type="file"]` or `drop` events; if a file does not appear in the chat, click **Download** and attach it manually.
+
+## New-chat suggestion
+
+- **What it does:** When you open a fresh, empty chat on ChatGPT (`/`), Claude (`/new` or `/`), Gemini (`/app`), or DeepSeek (`/`), a compact chip appears above the composer offering your newest capsule created within the last 6 hours (from a different chat) with one-click **Insert** and (when a local summary or vault file exists) **Insert + resources**.
+- **What it reads:** Only after confirming the page is an empty new chat, it reads your local `capsules` list and `ciSuggestState` from `chrome.storage.local`, and checks `RESOURCE_HAS` in the local IndexedDB vault for linked file hashes.
+- **Nothing leaves the device:** Suggestion matching, state tracking (`used`/`dismissed`, capped at 50 entries), and rendering happen strictly locally with zero network calls.
+- **How to turn it off:** Toggle **Suggest my latest capsule when I open a new chat** off in Sidebar Settings (*Resources & suggestions*), or click **×** on the chip and click **Turn off suggestions**. When off, no observers attach and no capsule list is read.
+- **Known limits:** Only runs on the four main AI sites; hides automatically if you start typing, navigate away, or after 90 seconds; never submits a chat message automatically.

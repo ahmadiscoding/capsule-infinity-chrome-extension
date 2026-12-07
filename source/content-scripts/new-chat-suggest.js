@@ -485,9 +485,11 @@
           sourcePath: 'new-chat-chip'
         });
         if (res && res.ok === false) throw new Error('Insert failed');
+        if (typeof ciLog === 'function') ciLog('suggest-insert', { action: actionName, capsuleId: String(suggestion.id || '').slice(0, 8), ok: true });
         if (typeof onUsed === 'function') await onUsed(suggestion.id);
         hideChip();
       } catch (_) {
+        if (typeof ciLog === 'function') ciLog('suggest-insert', { action: actionName, capsuleId: String(suggestion.id || '').slice(0, 8), ok: false });
         wrap.classList.add('expanded');
         errEl.textContent = 'Could not insert. Open Capsule Infinity to copy it instead.';
         errEl.style.display = 'block';
@@ -578,16 +580,35 @@
     });
   }
 
+  const logSuggest = (tag, obj) => {
+    if (typeof ciLog === 'function') ciLog(tag, obj);
+  };
+
   async function evaluateNewChat() {
     const seq = ++evalSeq;
-    if (!suggestEnabled) return;
-    if (shownForCurrentLoad) return;
-    if (!isNewChatUrl(location.href)) return;
+    if (!suggestEnabled) {
+      logSuggest('suggest', { shown: false, reason: 'setting-off' });
+      return;
+    }
+    if (shownForCurrentLoad) {
+      logSuggest('suggest', { shown: false, reason: 'already-shown' });
+      return;
+    }
+    if (!isNewChatUrl(location.href)) {
+      logSuggest('suggest', { shown: false, reason: 'not-a-new-chat' });
+      return;
+    }
 
     const composer = await waitForComposer(SUGGEST_LIMITS.COMPOSER_WAIT_MS);
     if (seq !== evalSeq || !suggestEnabled) return;
-    if (!composer) return;
-    if (!isNewChat(composer)) return;
+    if (!composer) {
+      logSuggest('suggest', { shown: false, reason: 'composer-not-found' });
+      return;
+    }
+    if (!isNewChat(composer)) {
+      logSuggest('suggest', { shown: false, reason: 'not-a-new-chat' });
+      return;
+    }
 
     // Read capsule list ONLY after confirming this is an empty new chat
     let capsules = [];
@@ -601,14 +622,23 @@
     }
     if (seq !== evalSeq || !suggestEnabled || !isNewChat(composer)) return;
 
+    const now = Date.now();
     const suggestion = pickSuggestion({
       capsules,
       state: stateMap,
-      now: Date.now(),
+      now,
       currentUrl: location.href,
       limits: SUGGEST_LIMITS
     });
-    if (!suggestion) return;
+    if (!suggestion) {
+      const anyWithoutState = pickSuggestion({ capsules, state: {}, now, currentUrl: location.href, limits: SUGGEST_LIMITS });
+      logSuggest('suggest', {
+        shown: false,
+        reason: anyWithoutState ? 'excluded-by-state' : 'no-capsule-in-window',
+        capsulesCount: capsules.length
+      });
+      return;
+    }
 
     const fullCap = capsules.find((c) => c && c.id === suggestion.id);
     const hashes = Array.from(new Set([
@@ -619,10 +649,13 @@
     const existing = await queryResourceHas(hashes);
     if (seq !== evalSeq || !suggestEnabled || shownForCurrentLoad || !isNewChat(composer)) return;
 
-    renderChip({
+    const ok = renderChip({
       suggestion,
       filesOnDevice: existing.length,
       composer,
+      onActionClick: (action, sug) => {
+        logSuggest('suggest-action', { action, capsuleId: String(sug?.id || '').slice(0, 8) });
+      },
       onUsed: (id) => recordSuggestState(id, 'used'),
       onDismissed: (id) => recordSuggestState(id, 'dismissed'),
       onTurnOff: async () => {
@@ -633,6 +666,15 @@
           await chrome.storage.local.set({ settings: { ...s, suggestInNewChat: false } });
         }
       }
+    });
+    logSuggest('suggest', {
+      shown: ok,
+      reason: ok ? 'shown' : 'render-skipped',
+      capsuleId: String(suggestion.id || '').slice(0, 8),
+      fileCount: suggestion.fileCount,
+      filesOnDevice: existing.length,
+      hasPack: suggestion.hasPack,
+      packTokens: suggestion.packTokens
     });
   }
 
@@ -651,6 +693,7 @@
       evalSeq++;
       stopSpaWatcher();
       hideChip();
+      logSuggest('suggest', { shown: false, reason: 'setting-off' });
     }
   }
 

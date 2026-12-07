@@ -75,6 +75,8 @@ The use of information received from Google APIs will adhere to the Chrome Web S
 
 ### Storage
 * **Local Storage**: By default, capsules, folder configurations, user settings, and session tokens are saved directly in your browser's local extension storage (`chrome.storage.local`).
+<!-- REVIEW: owner -->
+* **New-Chat Suggestions (Local Only)**: When enabled in Settings, the extension checks whether you are on a fresh AI chat page and reads your local capsule list (`chrome.storage.local`) strictly on your device to display a quick-insert suggestion chip for your newest recent capsule. Nothing from this feature is transmitted to any external server or AI provider.
 * **Cloud Database**: For users who sign in to enable cloud sync, capsules, user usage records, and feedback entries are stored in a managed PostgreSQL cloud database hosted by Supabase.
 
 ### Security
