@@ -466,7 +466,10 @@
       const onDevice = !!(it.hash && existingSet.has(it.hash));
       const statusText = onDevice ? 'on this device' : (!it.readable ? 'not readable' : 'not on this device');
       const statusCls = onDevice ? 'on-device' : '';
-      return `<div class="ci-res-banner-row" data-hash="${CapsuleUtils.sanitize(it.hash || '')}" data-name="${CapsuleUtils.sanitize(it.name)}"><span class="ci-res-banner-name">${CapsuleUtils.sanitize(it.name)}</span><span class="ci-res-banner-status ${statusCls}">${statusText}</span><span class="ci-res-banner-actions"></span></div>`;
+      const btns = onDevice
+        ? `<button type="button" class="ci-resource-btn-sm ci-res-try-attach" data-hash="${CapsuleUtils.sanitize(it.hash)}" data-name="${CapsuleUtils.sanitize(it.name)}">Try to attach</button><button type="button" class="ci-resource-btn-sm ci-res-download" data-hash="${CapsuleUtils.sanitize(it.hash)}" data-name="${CapsuleUtils.sanitize(it.name)}">Download</button>`
+        : '';
+      return `<div class="ci-res-banner-row" data-hash="${CapsuleUtils.sanitize(it.hash || '')}" data-name="${CapsuleUtils.sanitize(it.name)}"><span class="ci-res-banner-name">${CapsuleUtils.sanitize(it.name)}</span><span class="ci-res-banner-status ${statusCls}">${statusText}</span><span class="ci-res-banner-actions">${btns}</span></div>`;
     }).join('');
 
     banner.innerHTML = `
@@ -480,6 +483,73 @@
     banner.querySelector('#ci-res-banner-close')?.addEventListener('click', (e) => {
       e.stopPropagation();
       banner.remove();
+    });
+
+    const sendMsgBanner = (msg) => new Promise((resolve) => {
+      chrome.runtime.sendMessage(msg, (r) => resolve(chrome.runtime.lastError ? { error: chrome.runtime.lastError.message } : (r || {})));
+    });
+
+    async function fetchVaultFile(hash, fallbackName) {
+      const start = await sendMsgBanner({ type: 'RESOURCE_GET_START', hash });
+      if (start.error) throw new Error(start.error);
+      const parts = [];
+      for (let i = 0; i < start.chunkCount; i++) {
+        const ch = await sendMsgBanner({ type: 'RESOURCE_GET_CHUNK', hash, index: i });
+        if (ch.error) throw new Error(ch.error);
+        const bin = atob(ch.base64 || '');
+        const bytes = new Uint8Array(bin.length);
+        for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+        parts.push(bytes);
+      }
+      return new File(parts, start.name || fallbackName || 'file', { type: start.mime || 'text/plain' });
+    }
+
+    banner.querySelectorAll('.ci-res-download').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        try {
+          const file = await fetchVaultFile(btn.dataset.hash, btn.dataset.name);
+          const url = URL.createObjectURL(file);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = file.name;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } catch (err) {
+          showToast(err?.message || 'Download failed', 'error');
+        }
+      });
+    });
+
+    banner.querySelectorAll('.ci-res-try-attach').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        try {
+          const file = await fetchVaultFile(btn.dataset.hash, btn.dataset.name);
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          const fileInput = document.querySelector('input[type="file"]');
+          let method = 'none';
+          if (fileInput) {
+            fileInput.files = dt.files;
+            fileInput.dispatchEvent(new Event('input', { bubbles: true }));
+            fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+            method = 'input';
+          } else {
+            const composer = findDialogueBox();
+            if (composer) {
+              composer.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+              method = 'drop';
+            }
+          }
+          console.log('[CI-REATTACH]', { host: location.hostname, method, size: file.size, inputFound: !!fileInput });
+          showToast(`Tried to attach ${file.name}. If you do not see it in the chat, use Download and attach it manually.`, 'info');
+        } catch (err) {
+          showToast(err?.message || 'Re-attach failed', 'error');
+        }
+      });
     });
   }
 

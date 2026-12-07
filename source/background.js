@@ -854,6 +854,51 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
 
+    case 'RESOURCE_GET_START': {
+      (async () => {
+        try {
+          const rec = await CapsuleVault.getResource(message.hash);
+          if (!rec || !rec.blob) {
+            sendResponse({ error: 'RESOURCE_NOT_FOUND' });
+            return;
+          }
+          if (rec.blob.size > CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES) {
+            sendResponse({ error: 'FILE_TOO_LARGE' });
+            return;
+          }
+          const chunkCount = Math.max(1, Math.ceil(rec.blob.size / (512 * 1024)));
+          sendResponse({ size: rec.blob.size, mime: rec.mime || 'text/plain', name: rec.name || 'file', chunkCount });
+        } catch (err) {
+          sendResponse({ error: err?.message || 'RESOURCE_GET_START_FAILED' });
+        }
+      })();
+      return true;
+    }
+
+    case 'RESOURCE_GET_CHUNK': {
+      (async () => {
+        try {
+          const rec = await CapsuleVault.getResource(message.hash);
+          if (!rec || !rec.blob) {
+            sendResponse({ error: 'RESOURCE_NOT_FOUND' });
+            return;
+          }
+          const CHUNK = 512 * 1024;
+          const start = (message.index || 0) * CHUNK;
+          const slice = rec.blob.slice(start, start + CHUNK);
+          const bytes = new Uint8Array(await slice.arrayBuffer());
+          let bin = '';
+          for (let i = 0; i < bytes.length; i += 8192) {
+            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+          }
+          sendResponse({ base64: btoa(bin) });
+        } catch (err) {
+          sendResponse({ error: err?.message || 'RESOURCE_GET_CHUNK_FAILED' });
+        }
+      })();
+      return true;
+    }
+
     case 'RESOURCE_DELETE': {
       (async () => {
         try {
