@@ -3735,4 +3735,8 @@
   // Expose for sidebar/other scripts
   window.__capsuleInfinityPlatform = PLATFORM;
   window.__capsuleInfinityInject = (id, opts) => injectCapsuleById(id, opts);
+  window.__capsuleInfinityHelpers = {
+    findDialogueBox,
+    extractCurrentVisibleMessages
+  };
 })();
