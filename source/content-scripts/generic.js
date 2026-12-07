@@ -2150,6 +2150,7 @@
             <input type="file" id="ci-res-file-input" style="display:none;" />
             <div class="ci-resources-box" id="ci-resources-box">
               <div id="ci-res-list"></div>
+              <div id="ci-res-autocap-prompt" style="display:none;margin-top:8px;padding:7px 9px;background:rgba(99,102,241,0.1);border:1px solid rgba(99,102,241,0.28);border-radius:7px;font-size:11px;color:#cbd5e1;line-height:1.4;"></div>
               <div class="ci-resource-controls" id="ci-res-controls" style="display:none;">
                 <label class="ci-resource-check"><input type="checkbox" id="ci-res-include" disabled /> Include resource summary</label>
                 <label class="ci-resource-check"><input type="checkbox" id="ci-res-link" disabled /> Link these files to this capsule (stays on this device)</label>
@@ -2524,6 +2525,36 @@
         });
       }
       if (changed) renderResources();
+      try {
+        const promptEl = overlay.querySelector('#ci-res-autocap-prompt');
+        const hasUnreadable = resourceItems.some((it) => !it.readable);
+        if (promptEl && hasUnreadable) {
+          const curSettings = (typeof CapsuleStorage !== 'undefined' && CapsuleStorage.getSettings)
+            ? await CapsuleStorage.getSettings()
+            : ((await chrome.storage.local.get('settings'))?.settings || {});
+          const dismissedRes = await chrome.storage.local.get('ciAutoCapturePromptDismissed');
+          const dismissed = dismissedRes?.ciAutoCapturePromptDismissed === true;
+          if (curSettings.autoCaptureFiles !== true && !dismissed) {
+            promptEl.innerHTML = `<div style="margin-bottom:6px;">Capsule can save files you attach on this device only, so you never have to add them again.</div><div style="display:flex;gap:6px;"><button type="button" class="ci-resource-btn-sm" id="ci-autocap-turn-on">Turn on</button><button type="button" class="ci-resource-btn-sm" id="ci-autocap-not-now" style="background:rgba(255,255,255,0.06);border-color:rgba(255,255,255,0.15);color:#94a3b8;">Not now</button></div>`;
+            promptEl.style.display = 'block';
+            promptEl.querySelector('#ci-autocap-turn-on')?.addEventListener('click', async () => {
+              try {
+                if (typeof CapsuleStorage !== 'undefined' && CapsuleStorage.updateSettings) {
+                  await CapsuleStorage.updateSettings({ autoCaptureFiles: true });
+                } else {
+                  const s = (await chrome.storage.local.get('settings'))?.settings || {};
+                  await chrome.storage.local.set({ settings: { ...s, autoCaptureFiles: true } });
+                }
+                promptEl.textContent = 'On. Applies to files you attach from now on.';
+              } catch (_) {}
+            });
+            promptEl.querySelector('#ci-autocap-not-now')?.addEventListener('click', async () => {
+              try { await chrome.storage.local.set({ ciAutoCapturePromptDismissed: true }); } catch (_) {}
+              promptEl.style.display = 'none';
+            });
+          }
+        }
+      } catch (_) {}
     })();
 
     // Events

@@ -130,41 +130,63 @@
     } catch (_) {}
   }
 
+  function onFileChange(e) {
+    try {
+      if (!enabled) return;
+      const t = e.target;
+      if (t && t.tagName === 'INPUT' && t.type === 'file' && t.id !== 'ci-res-file-input' && t.files?.length) {
+        scheduleCapture(t.files, 'change');
+      }
+    } catch (_) {}
+  }
+
+  function onFileDrop(e) {
+    try {
+      if (!enabled) return;
+      if (e.dataTransfer?.files?.length) scheduleCapture(e.dataTransfer.files, 'drop');
+    } catch (_) {}
+  }
+
+  function onFilePaste(e) {
+    try {
+      if (!enabled) return;
+      if (e.clipboardData?.files?.length) scheduleCapture(e.clipboardData.files, 'paste');
+    } catch (_) {}
+  }
+
   function attachListeners() {
     if (listenersAttached) return;
     listenersAttached = true;
-    document.addEventListener('change', (e) => {
-      try {
-        if (!enabled) return;
-        const t = e.target;
-        if (t && t.tagName === 'INPUT' && t.type === 'file' && t.id !== 'ci-res-file-input' && t.files?.length) {
-          scheduleCapture(t.files, 'change');
-        }
-      } catch (_) {}
-    }, true);
-    document.addEventListener('drop', (e) => {
-      try {
-        if (!enabled) return;
-        if (e.dataTransfer?.files?.length) scheduleCapture(e.dataTransfer.files, 'drop');
-      } catch (_) {}
-    }, true);
-    document.addEventListener('paste', (e) => {
-      try {
-        if (!enabled) return;
-        if (e.clipboardData?.files?.length) scheduleCapture(e.clipboardData.files, 'paste');
-      } catch (_) {}
-    }, true);
+    document.addEventListener('change', onFileChange, true);
+    document.addEventListener('drop', onFileDrop, true);
+    document.addEventListener('paste', onFilePaste, true);
   }
 
-  chrome.storage.local.get('settings', (res) => {
-    enabled = res?.settings?.autoCaptureFiles === true;
+  function detachListeners() {
+    if (!listenersAttached) return;
+    listenersAttached = false;
+    document.removeEventListener('change', onFileChange, true);
+    document.removeEventListener('drop', onFileDrop, true);
+    document.removeEventListener('paste', onFilePaste, true);
+  }
+
+  function applyEnabled(val) {
+    enabled = val === true;
     if (enabled) attachListeners();
-  });
+    else detachListeners();
+  }
+
+  if (typeof CapsuleStorage !== 'undefined' && CapsuleStorage.getSettings) {
+    CapsuleStorage.getSettings().then((s) => applyEnabled(s?.autoCaptureFiles === true)).catch(() => applyEnabled(false));
+  } else {
+    chrome.storage.local.get('settings', (res) => {
+      applyEnabled(res?.settings?.autoCaptureFiles === true);
+    });
+  }
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes.settings) {
-      enabled = changes.settings.newValue?.autoCaptureFiles === true;
-      if (enabled) attachListeners();
+      applyEnabled(changes.settings.newValue?.autoCaptureFiles === true);
     }
   });
 })();
