@@ -184,6 +184,72 @@ async function runTest(name, fn) {
     assert.strictEqual(RT.classifyFile('blob', 'application/pdf'), 'pdf');
   });
 
+  await runTest('splitPagesIntoChunks merges short pages, splits long pages, and preserves all text', () => {
+    const pages = [
+      { page: 1, text: 'Short page one content.' },
+      { page: 2, text: 'Short page two content.' },
+      { page: 3, text: 'Long page three ' + 'word '.repeat(500) },
+      { page: 4, text: 'Page four after long page.' }
+    ];
+    const chunks = RT.splitPagesIntoChunks(pages, { maxChars: 2000 });
+    assert.strictEqual(chunks[0].ref, 'p1-2');
+    assert.strictEqual(chunks[0].startPage, 1);
+    assert.strictEqual(chunks[0].endPage, 2);
+    assert.ok(chunks[0].text.includes('Short page one content.') && chunks[0].text.includes('Short page two content.'));
+    const p3Chunks = chunks.filter((c) => c.startPage === 3 && c.endPage === 3);
+    assert.ok(p3Chunks.length >= 2, 'Long page 3 should split into multiple chunks');
+    assert.ok(p3Chunks.every((c) => c.ref === 'p3'), 'Split page parts keep ref p3');
+    assert.strictEqual(p3Chunks.map((c) => c.text).join(''), pages[2].text, 'No text lost when splitting long page');
+    const last = chunks[chunks.length - 1];
+    assert.strictEqual(last.ref, 'p4');
+    assert.strictEqual(last.text, pages[3].text);
+  });
+
+  await runTest('isScannedLike detects <30 chars/page over >=3 pages', () => {
+    assert.strictEqual(RT.isScannedLike([{ page: 1, text: '' }, { page: 2, text: 'hi' }]), false);
+    assert.strictEqual(RT.isScannedLike([{ page: 1, text: '   ' }, { page: 2, text: 'p2' }, { page: 3, text: '' }]), true);
+    assert.strictEqual(RT.isScannedLike([
+      { page: 1, text: 'This page has plenty of extracted readable text content.' },
+      { page: 2, text: 'Second page also has readable text content for testing.' },
+      { page: 3, text: 'Third page brings average well over thirty characters.' }
+    ]), false);
+  });
+
+  await runTest('buildLayer1Pack handles 40-page PDF within tokenBudget with valid non-overlapping page refs', () => {
+    const pages = [];
+    for (let i = 1; i <= 40; i++) {
+      const marker = i === 17 ? 'quantum cryptography benchmark result ' : 'standard report paragraph ';
+      pages.push({ page: i, text: `Page ${i} header.\n${marker.repeat(45)}` });
+    }
+    const pdfChunks = RT.splitPagesIntoChunks(pages, { maxChars: 2000 });
+    const validRefs = new Set(pdfChunks.map((c) => c.ref));
+    const pack = RT.buildLayer1Pack({
+      files: [{ name: 'paper.pdf', type: 'pdf', readable: true, chunks: pdfChunks, pagesCount: 40 }],
+      query: 'quantum cryptography benchmark',
+      tokenBudget: 800
+    });
+    assert.ok(pack.tokens <= 800, `Expected <=800 tokens, got ${pack.tokens}`);
+    assert.ok(pack.includedChunks.length > 0, 'Should include at least one chunk');
+    assert.ok(pack.markdown.includes('[paper.pdf:p17]'), 'Should cite matching page p17');
+    for (const ic of pack.includedChunks) {
+      assert.ok(validRefs.has(ic.ref), `Invalid ref ${ic.ref}`);
+    }
+    // Verify no overlapping page ranges in included chunks
+    const includedRanges = pack.includedChunks.map((ic) => pdfChunks.find((c) => c.ref === ic.ref));
+    for (let a = 0; a < includedRanges.length; a++) {
+      for (let b = a + 1; b < includedRanges.length; b++) {
+        const overlaps = includedRanges[a].startPage <= includedRanges[b].endPage && includedRanges[a].endPage >= includedRanges[b].startPage;
+        assert.strictEqual(overlaps, false, 'Page ranges must not overlap');
+      }
+    }
+    const outlineFallback = RT.buildOutline('', 'pdf', { totalPages: 40 });
+    assert.strictEqual(outlineFallback.length, 4);
+    assert.strictEqual(outlineFallback[0].title, 'Pages 1-10');
+    const outlineBm = RT.buildOutline('', 'pdf', { bookmarks: [{ title: 'Intro', page: 1, level: 1 }, { title: 'Results', page: 17, level: 2 }], totalPages: 40 });
+    assert.strictEqual(outlineBm.length, 2);
+    assert.strictEqual(outlineBm[1].ref, 'p17');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 })();

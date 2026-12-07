@@ -227,11 +227,123 @@ const CapsuleResourceTools = {
     return chunks;
   },
 
-  buildOutline(text, fileType = 'text') {
-    if (!text) return [];
-    const lines = String(text).split(/\r?\n/);
+  splitPagesIntoChunks(pages, { maxChars = 2000 } = {}) {
+    if (!Array.isArray(pages) || pages.length === 0) return [];
+    const chunks = [];
+    let pending = null;
+
+    const flushPending = () => {
+      if (!pending) return;
+      const ref = pending.startPage === pending.endPage
+        ? `p${pending.startPage}`
+        : `p${pending.startPage}-${pending.endPage}`;
+      chunks.push({
+        index: chunks.length,
+        startPage: pending.startPage,
+        endPage: pending.endPage,
+        ref,
+        text: pending.text
+      });
+      pending = null;
+    };
+
+    const splitLongPageText = (text, limit) => {
+      const parts = [];
+      let pos = 0;
+      while (pos < text.length) {
+        if (text.length - pos <= limit) {
+          parts.push(text.slice(pos));
+          break;
+        }
+        let cut = pos + limit;
+        const nl = text.lastIndexOf('\n', cut);
+        if (nl > pos + Math.floor(limit * 0.5)) {
+          cut = nl + 1;
+        } else {
+          const sp = text.lastIndexOf(' ', cut);
+          if (sp > pos + Math.floor(limit * 0.5)) cut = sp + 1;
+        }
+        parts.push(text.slice(pos, cut));
+        pos = cut;
+      }
+      return parts;
+    };
+
+    for (let i = 0; i < pages.length; i++) {
+      const p = pages[i];
+      if (!p) continue;
+      const pageNum = typeof p.page === 'number' ? p.page : (i + 1);
+      const rawText = typeof p.text === 'string' ? p.text : '';
+      if (!rawText.trim()) continue;
+
+      if (rawText.length > maxChars) {
+        flushPending();
+        const parts = splitLongPageText(rawText, maxChars);
+        for (const part of parts) {
+          chunks.push({
+            index: chunks.length,
+            startPage: pageNum,
+            endPage: pageNum,
+            ref: `p${pageNum}`,
+            text: part
+          });
+        }
+        continue;
+      }
+
+      if (pending && pageNum === pending.endPage + 1 && (pending.text.length + 2 + rawText.length) <= maxChars) {
+        pending.text += '\n\n' + rawText;
+        pending.endPage = pageNum;
+      } else {
+        flushPending();
+        pending = { startPage: pageNum, endPage: pageNum, text: rawText };
+      }
+    }
+    flushPending();
+    return chunks;
+  },
+
+  isScannedLike(pages) {
+    if (!Array.isArray(pages) || pages.length < 3) return false;
+    let totalChars = 0;
+    for (const p of pages) {
+      totalChars += String(p?.text || '').trim().length;
+    }
+    return (totalChars / pages.length) < 30;
+  },
+
+  buildOutline(text, fileType = 'text', opts = {}) {
     const outline = [];
     const MAX_ENTRIES = 40;
+
+    if (fileType === 'pdf') {
+      const bookmarks = Array.isArray(opts?.bookmarks) ? opts.bookmarks : [];
+      if (bookmarks.length > 0) {
+        for (let i = 0; i < bookmarks.length && outline.length < MAX_ENTRIES; i++) {
+          const b = bookmarks[i];
+          const title = String(b?.title || '').trim().slice(0, 100);
+          if (!title) continue;
+          const page = Math.max(1, Number(b?.page || 1));
+          const level = Math.max(1, Number(b?.level || 1));
+          outline.push({ level, title, page, ref: `p${page}` });
+        }
+        if (outline.length > 0) return outline;
+      }
+      const totalPages = Number(opts?.totalPages || (Array.isArray(opts?.pages) ? opts.pages.length : 0));
+      for (let start = 1; start <= totalPages && outline.length < MAX_ENTRIES; start += 10) {
+        const end = Math.min(totalPages, start + 9);
+        outline.push({
+          level: 1,
+          title: start === end ? `Page ${start}` : `Pages ${start}-${end}`,
+          page: start,
+          ref: `p${start}`
+        });
+      }
+      return outline;
+    }
+
+    if (!text) return [];
+    const lines = String(text).split(/\r?\n/);
 
     if (fileType === 'markdown') {
       for (let i = 0; i < lines.length && outline.length < MAX_ENTRIES; i++) {
@@ -345,7 +457,10 @@ const CapsuleResourceTools = {
     const fileStates = [];
 
     for (const file of files) {
-      if (!file || !file.readable || typeof file.text !== 'string' || file.text.length === 0) {
+      const hasChunks = Array.isArray(file?.chunks) && file.chunks.length > 0;
+      const hasPages = Array.isArray(file?.pages) && file.pages.length > 0;
+      const hasText = typeof file?.text === 'string' && file.text.length > 0;
+      if (!file || !file.readable || (!hasChunks && !hasPages && !hasText)) {
         skipped.push({
           file: file?.name || 'unknown',
           reason: file?.reason || (file?.readable === false ? 'Contents not available' : 'Empty or unreadable')
@@ -353,9 +468,29 @@ const CapsuleResourceTools = {
         continue;
       }
       const fileType = file.type || this.classifyFile(file.name);
-      const chunks = this.splitIntoChunks(file.text, { fileType });
-      const outline = this.buildOutline(file.text, fileType).slice(0, 15);
-      const overlapsAny = (cand, chosen) => chosen.some((x) => cand.startLine <= x.chunk.endLine && cand.endLine >= x.chunk.startLine);
+      const chunks = hasChunks
+        ? file.chunks
+        : (hasPages ? this.splitPagesIntoChunks(file.pages) : this.splitIntoChunks(file.text, { fileType }));
+      if (!chunks || chunks.length === 0) {
+        skipped.push({
+          file: file?.name || 'unknown',
+          reason: file?.reason || 'Empty or unreadable'
+        });
+        continue;
+      }
+      const isPageChunked = fileType === 'pdf' || (typeof chunks[0]?.startPage === 'number');
+      const totalPages = Number(file.pagesCount || (hasPages ? file.pages.length : Math.max(0, ...chunks.map((c) => c.endPage || c.startPage || 0))));
+      const outline = isPageChunked
+        ? this.buildOutline('', 'pdf', { bookmarks: file.bookmarks || file.outline, totalPages }).slice(0, 15)
+        : this.buildOutline(file.text, fileType).slice(0, 15);
+      const overlapsAny = (cand, chosen) => chosen.some((x) => {
+        if (typeof cand.startPage === 'number' && typeof x.chunk.startPage === 'number') {
+          const cEnd = typeof cand.endPage === 'number' ? cand.endPage : cand.startPage;
+          const xEnd = typeof x.chunk.endPage === 'number' ? x.chunk.endPage : x.chunk.startPage;
+          return cand.startPage <= xEnd && cEnd >= x.chunk.startPage;
+        }
+        return cand.startLine <= x.chunk.endLine && cand.endLine >= x.chunk.startLine;
+      });
       const selected = [];
       if (normQuery) {
         const idx = this.bm25Build(chunks);
@@ -386,7 +521,7 @@ const CapsuleResourceTools = {
         if (includeOutline && fsState.outline.length > 0) {
           sec.push('Outline:');
           for (const o of fsState.outline) {
-            sec.push(`- L${o.line}: ${o.title}`);
+            sec.push(typeof o.page === 'number' ? `- p${o.page}: ${o.title}` : `- L${o.line}: ${o.title}`);
           }
         }
         for (const item of fsState.selected) {

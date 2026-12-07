@@ -171,8 +171,10 @@ const CapsuleVault = {
       store.put({
         hash,
         index: typeof c.index === 'number' ? c.index : i,
-        startLine: c.startLine,
-        endLine: c.endLine,
+        ...(typeof c.startLine === 'number' ? { startLine: c.startLine } : {}),
+        ...(typeof c.endLine === 'number' ? { endLine: c.endLine } : {}),
+        ...(typeof c.startPage === 'number' ? { startPage: c.startPage } : {}),
+        ...(typeof c.endPage === 'number' ? { endPage: c.endPage } : {}),
         ref: c.ref,
         text: c.text
       });
