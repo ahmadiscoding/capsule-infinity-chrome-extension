@@ -812,8 +812,16 @@ console.warn = function(...args) {
       existingSet = new Set(resp.existing || []);
     }
     const rowsHtml = detected.map((r) => {
-      const isReady = r.hash && existingSet.has(r.hash);
-      const status = isReady ? '<span style="color:#34d399;">Ready</span>' : '<span style="color:#94a3b8;">not on this device</span>';
+      const onDevice = r.hash && existingSet.has(r.hash);
+      let status = '<span style="color:#94a3b8;">not on this device</span>';
+      if (r.type === 'pdf' && r.parseStatus === 'scanned') {
+        status = '<span style="color:#fbbf24;">Scanned (no OCR)</span>';
+      } else if (r.type === 'pdf' && r.parseStatus === 'failed') {
+        status = '<span style="color:#f87171;">Could not read PDF</span>';
+      } else if (onDevice) {
+        const pageSuffix = (r.type === 'pdf' && r.pages) ? ` (${r.pages} pages)` : '';
+        status = `<span style="color:#34d399;">Ready${pageSuffix}</span>`;
+      }
       return `<div style="display:flex;justify-content:space-between;padding:3px 0;"><span>${escHtml(r.name || 'File')}</span>${status}</div>`;
     }).join('');
     let summaryLine = '';

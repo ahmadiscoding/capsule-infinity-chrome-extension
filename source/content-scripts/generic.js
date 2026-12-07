@@ -662,8 +662,8 @@
     const detected = Array.isArray(capsule.resourcesDetected) ? capsule.resourcesDetected : [];
     const resIds = Array.isArray(capsule.resourceIds) ? capsule.resourceIds : [];
     const rawItems = detected.length > 0
-      ? detected.map((r) => ({ name: r.name || 'File', hash: r.hash || null, readable: r.readable !== false }))
-      : resIds.map((h, i) => ({ name: `File ${i + 1}`, hash: h, readable: true }));
+      ? detected.map((r) => ({ name: r.name || 'File', hash: r.hash || null, readable: r.readable !== false, parseStatus: r.parseStatus || '' }))
+      : resIds.map((h, i) => ({ name: `File ${i + 1}`, hash: h, readable: true, parseStatus: '' }));
     if (rawItems.length === 0) return false;
 
     const allHashes = Array.from(new Set([...resIds, ...rawItems.map(r => r.hash).filter(Boolean)]));
@@ -692,7 +692,9 @@
 
     const rowsHtml = shownItems.map((it) => {
       const onDevice = !!(it.hash && existingSet.has(it.hash));
-      const statusText = onDevice ? 'on this device' : (!it.readable ? 'not readable' : 'not on this device');
+      const statusText = onDevice
+        ? (it.parseStatus === 'scanned' ? 'on this device (scanned)' : 'on this device')
+        : (it.parseStatus === 'scanned' ? 'scanned (no OCR)' : (!it.readable ? 'not readable' : 'not on this device'));
       const statusCls = onDevice ? 'on-device' : '';
       const btns = onDevice
         ? `<button type="button" class="ci-resource-btn-sm ci-res-try-attach" data-hash="${CapsuleUtils.sanitize(it.hash)}" data-name="${CapsuleUtils.sanitize(it.name)}">Try to attach</button><button type="button" class="ci-resource-btn-sm ci-res-download" data-hash="${CapsuleUtils.sanitize(it.hash)}" data-name="${CapsuleUtils.sanitize(it.name)}">Download</button>`
@@ -2466,6 +2468,58 @@
     resIncludeEl?.addEventListener('change', () => { includeTouchedByUser = true; });
     resLinkEl?.addEventListener('change', () => { linkTouchedByUser = true; });
 
+    let pdfPollTimer = null;
+    function stopPdfPolling() {
+      if (pdfPollTimer) {
+        clearInterval(pdfPollTimer);
+        pdfPollTimer = null;
+      }
+    }
+    function syncPdfPolling() {
+      if (!overlay.isConnected) {
+        stopPdfPolling();
+        return;
+      }
+      const hasParsing = resourceItems.some((it) => it.type === 'pdf' && it.hash && it.parseStatus === 'parsing');
+      if (!hasParsing) {
+        stopPdfPolling();
+        return;
+      }
+      if (pdfPollTimer) return;
+      pdfPollTimer = setInterval(async () => {
+        if (!overlay.isConnected) {
+          stopPdfPolling();
+          return;
+        }
+        let updated = false;
+        const active = resourceItems.filter((it) => it.type === 'pdf' && it.hash && it.parseStatus === 'parsing');
+        if (active.length === 0) {
+          stopPdfPolling();
+          return;
+        }
+        for (const it of active) {
+          const st = await sendMsg({ type: 'RESOURCE_PARSE_STATUS', hash: it.hash });
+          if (!st || st.error) continue;
+          const prevStatus = it.parseStatus;
+          const prevPage = it.parsePage || 0;
+          const prevTotal = it.parseTotal || 0;
+          it.parseStatus = st.status || it.parseStatus;
+          it.parsePage = st.page || 0;
+          it.parseTotal = st.total || st.pages || 0;
+          it.pages = st.pages || it.pages || 0;
+          it.tokens = st.tokens || it.tokens || 0;
+          it.readable = !!st.readable;
+          if (it.parseStatus !== prevStatus || it.parsePage !== prevPage || it.parseTotal !== prevTotal) {
+            updated = true;
+          }
+        }
+        if (updated) renderResources();
+        if (!resourceItems.some((it) => it.type === 'pdf' && it.hash && it.parseStatus === 'parsing')) {
+          stopPdfPolling();
+        }
+      }, 1000);
+    }
+
     function renderResources() {
       if (!resListEl) return;
       if (resourceItems.length === 0) {
@@ -2481,8 +2535,33 @@
         let actionHtml = '';
         if (it.uploadingProgress) {
           statusHtml = `<div class="ci-resource-status">${CapsuleUtils.sanitize(it.uploadingProgress)}</div>`;
-        } else if (it.type === 'pdf' || it.type === 'image' || it.type === 'unsupported') {
+        } else if (it.type === 'image' || it.type === 'unsupported') {
           statusHtml = `<div class="ci-resource-status">Not supported yet (${CapsuleUtils.sanitize(it.type)})</div>`;
+        } else if (it.type === 'pdf') {
+          if (it.parseStatus === 'parsing') {
+            const progTxt = it.parseTotal > 0 ? `Reading pages... ${it.parsePage || 0}/${it.parseTotal}` : 'Reading pages...';
+            statusHtml = `<div class="ci-resource-status">${progTxt}</div>`;
+            actionHtml = `<button type="button" class="ci-resource-btn-sm ci-res-pdf-cancel" data-idx="${idx}">Cancel</button>`;
+          } else if (it.readable) {
+            const pagesPart = it.pages ? `, ${it.pages} pages` : '';
+            const readyLabel = it.fromSiteText
+              ? `Ready (from chat, ~${it.tokens} tokens${pagesPart})`
+              : `Ready (~${it.tokens} tokens${pagesPart})`;
+            statusHtml = `<div class="ci-resource-status ready">${readyLabel}</div>`;
+          } else if (it.parseStatus === 'scanned') {
+            statusHtml = `<div class="ci-resource-status">No text layer (scanned). OCR is not supported yet.</div>`;
+          } else if (it.parseStatus === 'failed') {
+            statusHtml = `<div class="ci-resource-status">Could not read this PDF</div>`;
+          } else if (it.hash) {
+            const msg = it.parseStatus === 'cancelled'
+              ? 'Reading cancelled'
+              : 'Stored on this device (click Read to extract text)';
+            statusHtml = `<div class="ci-resource-status">${msg}</div>`;
+            actionHtml = `<button type="button" class="ci-resource-btn-sm ci-res-pdf-read" data-idx="${idx}">Read this PDF</button>`;
+          } else {
+            statusHtml = `<div class="ci-resource-status">Found ${CapsuleUtils.sanitize(it.name)}, but its contents aren't available. Add it once to include it</div>`;
+            actionHtml = `<button type="button" class="ci-resource-btn-sm ci-res-row-add" data-idx="${idx}">Add file</button>`;
+          }
         } else if (it.readable) {
           const readyLabel = it.fromSiteText ? `Ready (from chat, ~${it.tokens} tokens)` : it.savedOnDevice ? `Ready (saved on this device, ~${it.tokens} tokens)` : `Ready (~${it.tokens} tokens)`;
           statusHtml = `<div class="ci-resource-status ready">${readyLabel}</div>`;
@@ -2499,6 +2578,41 @@
         btn.addEventListener('click', () => {
           pendingReplaceIdx = Number(btn.dataset.idx);
           resFileInput?.click();
+        });
+      });
+
+      resListEl.querySelectorAll('.ci-res-pdf-read').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const it = resourceItems[Number(btn.dataset.idx)];
+          if (!it || !it.hash) return;
+          it.parseStatus = 'parsing';
+          it.parsePage = 0;
+          it.parseTotal = it.pages || 0;
+          renderResources();
+          const resp = await sendMsg({ type: 'RESOURCE_PARSE_PDF', hash: it.hash });
+          if (resp?.error) {
+            it.parseStatus = 'failed';
+            renderResources();
+          } else if (resp?.alreadyParsed) {
+            it.parseStatus = 'ok';
+            it.readable = true;
+            it.pages = resp.pages || it.pages || 0;
+            it.tokens = resp.tokens || it.tokens || 0;
+            renderResources();
+          } else {
+            syncPdfPolling();
+          }
+        });
+      });
+
+      resListEl.querySelectorAll('.ci-res-pdf-cancel').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const it = resourceItems[Number(btn.dataset.idx)];
+          if (!it || !it.hash) return;
+          await sendMsg({ type: 'RESOURCE_PARSE_CANCEL', hash: it.hash });
+          it.parseStatus = 'cancelled';
+          renderResources();
+          syncPdfPolling();
         });
       });
 
@@ -2573,6 +2687,9 @@
       item.parseStatus = endRes.parseStatus || (item.readable ? 'ok' : 'pending');
       item.pages = endRes.pages || 0;
       renderResources();
+      if (item.type === 'pdf' && item.parseStatus === 'parsing') {
+        syncPdfPolling();
+      }
     }
 
     resAddBtn?.addEventListener('click', () => { pendingReplaceIdx = -1; resFileInput?.click(); });
@@ -2651,8 +2768,10 @@
           const found = await sendMsg({ type: 'RESOURCE_FIND', name: it.name, size: it.size });
           if (found?.found) {
             it.hash = found.hash;
-            it.readable = true;
+            it.readable = !!found.readable;
             it.tokens = found.tokens || 0;
+            it.parseStatus = found.parseStatus || (it.readable ? 'ok' : 'pending');
+            it.pages = found.pages || 0;
             changed = true;
           } else {
             const siteText = siteExtractedTextMap.get(`${it.name}|${it.size || 0}`);
@@ -2672,8 +2791,10 @@
             existingItem.hash = cf.hash;
             existingItem.type = cf.type || existingItem.type;
             existingItem.size = cf.size ?? existingItem.size;
-            existingItem.readable = true;
+            existingItem.readable = !!cf.readable;
             existingItem.tokens = cf.tokens || 0;
+            existingItem.parseStatus = cf.parseStatus || (cf.readable ? 'ok' : 'pending');
+            existingItem.pages = cf.pages || 0;
             existingItem.savedOnDevice = true;
             changed = true;
           }
@@ -2683,12 +2804,28 @@
             type: cf.type || 'text',
             size: cf.size || 0,
             hash: cf.hash,
-            readable: true,
+            readable: !!cf.readable,
             tokens: cf.tokens || 0,
+            parseStatus: cf.parseStatus || (cf.readable ? 'ok' : 'pending'),
+            pages: cf.pages || 0,
             savedOnDevice: true,
             uploadingProgress: ''
           });
           changed = true;
+        }
+      }
+      for (const it of resourceItems) {
+        if (it.type === 'pdf' && it.hash && !it.readable && (it.parseStatus === 'parsing' || it.parseStatus === 'pending')) {
+          const st = await sendMsg({ type: 'RESOURCE_PARSE_STATUS', hash: it.hash });
+          if (st && !st.error && st.status) {
+            it.parseStatus = st.status;
+            it.parsePage = st.page || 0;
+            it.parseTotal = st.total || st.pages || 0;
+            it.pages = st.pages || it.pages || 0;
+            it.tokens = st.tokens || it.tokens || 0;
+            it.readable = !!st.readable;
+            changed = true;
+          }
         }
       }
       if (typeof ciLog === 'function') {
@@ -2699,6 +2836,7 @@
         });
       }
       if (changed) renderResources();
+      syncPdfPolling();
       try {
         const promptEl = overlay.querySelector('#ci-res-autocap-prompt');
         const hasUnreadable = resourceItems.some((it) => !it.readable);
@@ -2732,13 +2870,13 @@
     })();
 
     // Events
-    overlay.querySelector('#ci-modal-close').onclick = (e) => { e.stopPropagation(); removeModal(); };
-    overlay.querySelector('#ci-modal-cancel').onclick = (e) => { e.stopPropagation(); removeModal(); };
+    overlay.querySelector('#ci-modal-close').onclick = (e) => { e.stopPropagation(); stopPdfPolling(); removeModal(); };
+    overlay.querySelector('#ci-modal-cancel').onclick = (e) => { e.stopPropagation(); stopPdfPolling(); removeModal(); };
     
     // Prevent any modal mouse/keyboard event from bubbling to the host page
     overlay.addEventListener('click', e => {
       e.stopPropagation();
-      if (e.target === overlay) removeModal();
+      if (e.target === overlay) { stopPdfPolling(); removeModal(); }
     });
     overlay.addEventListener('mousedown', e => e.stopPropagation());
     overlay.addEventListener('mouseup', e => e.stopPropagation());
@@ -2926,7 +3064,15 @@
         compressedTokens: currentCapture.compressedTokens || 0,
         captureMethod: 'floating-button',
         attachments: currentCapture.attachments || conv.attachments || [],
-        resourcesDetected: resourceItems.map(({ name, type, size, hash, readable }) => ({ name, type, size, ...(hash ? { hash } : {}), readable })),
+        resourcesDetected: resourceItems.map(({ name, type, size, hash, readable, parseStatus, pages }) => ({
+          name,
+          type,
+          size,
+          ...(hash ? { hash } : {}),
+          readable,
+          ...(type === 'pdf' && parseStatus ? { parseStatus } : {}),
+          ...(type === 'pdf' && pages ? { pages } : {})
+        })),
         includeSummary: wantInclude,
         linkFiles: !!(resLinkEl && !resLinkEl.disabled && resLinkEl.checked),
         resourceIds: resourceItems.filter((it) => it.hash).map((it) => it.hash),
@@ -3022,6 +3168,7 @@
             hudMsg = 'Saved without resources';
           }
           showSaveSuccessToast(saved, hudMsg);
+          stopPdfPolling();
           removeModal();
         } else {
           saveBtn.textContent = 'Save Capsule';
