@@ -328,7 +328,7 @@
     list.querySelectorAll('.ci-menu-item').forEach(item => {
       item.addEventListener('click', () => {
         const id = item.dataset.capsuleId;
-        injectCapsuleById(id);
+        injectCapsuleById(id, 'dialogue-menu');
         document.getElementById('ci-dialogue-menu')?.classList.remove('open');
       });
 
@@ -369,7 +369,7 @@
   // ============================================================
   // INJECT CAPSULE CONTENT INTO THE INPUT
   // ============================================================
-  async function injectCapsuleById(id) {
+  async function injectCapsuleById(id, sourcePath = 'injectCapsuleById') {
     let capsule = null;
 
     // Try API first
@@ -381,11 +381,13 @@
     }
 
     if (!capsule) {
+      if (typeof ciLog === 'function') ciLog('inject', { path: sourcePath, capsuleId: String(id || '').slice(0, 8), includeSummary: false, packLen: 0, idsCount: 0, detectedCount: 0, composeUsed: false, bannerShown: false, reason: 'capsule-not-found' });
       showToast('Capsule not found', 'error');
       return;
     }
 
-    const composedBody = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.composeInjectionText)
+    const canCompose = typeof CapsuleResourceTools !== 'undefined' && typeof CapsuleResourceTools.composeInjectionText === 'function';
+    const composedBody = canCompose
       ? CapsuleResourceTools.composeInjectionText({
           content: capsule.content || "",
           includeSummary: capsule.includeSummary,
@@ -400,6 +402,7 @@
     if (!input) {
       // Fallback: copy
       await CapsuleUtils.copyToClipboard(text);
+      if (typeof ciLog === 'function') ciLog('inject', { path: sourcePath, capsuleId: String(capsule.id || id || '').slice(0, 8), includeSummary: !!capsule.includeSummary, packLen: (capsule.resourcePack || '').length, idsCount: (capsule.resourceIds || []).length, detectedCount: (capsule.resourcesDetected || []).length, composeUsed: canCompose, bannerShown: false, reason: 'no-input-fallback-copied' });
       showToast('Copied! Paste into chat.', 'success');
       return;
     }
@@ -425,18 +428,36 @@
     const rect = input.getBoundingClientRect();
     CapsuleAnimation.playInjectPulse(rect);
     showToast('Capsule injected!', 'success');
-    if ((capsule.resourceIds?.length > 0) || (capsule.resourcesDetected?.length > 0)) {
-      showResourceReminderBanner(capsule);
+    const hasBannerResources = (capsule.resourceIds?.length > 0) || (capsule.resourcesDetected?.length > 0);
+    let bannerShown = false;
+    let bannerReason = hasBannerResources ? 'banner-aborted' : 'no-resources';
+    if (hasBannerResources) {
+      bannerShown = await showResourceReminderBanner(capsule);
+      bannerReason = bannerShown ? 'shown' : 'banner-empty-or-error';
+    }
+    if (typeof ciLog === 'function') {
+      ciLog('inject', {
+        path: sourcePath,
+        capsuleId: String(capsule.id || id || '').slice(0, 8),
+        includeSummary: !!capsule.includeSummary,
+        packLen: (capsule.resourcePack || '').length,
+        idsCount: (capsule.resourceIds || []).length,
+        detectedCount: (capsule.resourcesDetected || []).length,
+        composeUsed: canCompose,
+        bannerShown,
+        reason: bannerReason
+      });
     }
   }
 
   async function showResourceReminderBanner(capsule) {
+    try {
     const detected = Array.isArray(capsule.resourcesDetected) ? capsule.resourcesDetected : [];
     const resIds = Array.isArray(capsule.resourceIds) ? capsule.resourceIds : [];
     const rawItems = detected.length > 0
       ? detected.map((r) => ({ name: r.name || 'File', hash: r.hash || null, readable: r.readable !== false }))
       : resIds.map((h, i) => ({ name: `File ${i + 1}`, hash: h, readable: true }));
-    if (rawItems.length === 0) return;
+    if (rawItems.length === 0) return false;
 
     const allHashes = Array.from(new Set([...resIds, ...rawItems.map(r => r.hash).filter(Boolean)]));
     let existingSet = new Set();
@@ -551,6 +572,10 @@
         }
       });
     });
+    return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   // ============================================================
@@ -582,7 +607,9 @@
       if (id && id.startsWith('cap_')) {
         e.preventDefault();
         input.classList.remove('ci-drag-over');
-        await injectCapsuleById(id);
+        await injectCapsuleById(id, 'drag-drop');
+      } else if (id) {
+        if (typeof ciLog === 'function') ciLog('inject', { path: 'drag-drop', capsuleId: String(id).slice(0, 8), includeSummary: false, packLen: 0, idsCount: 0, detectedCount: 0, composeUsed: false, bannerShown: false, reason: 'id-prefix-mismatch' });
       }
     });
   }
@@ -2452,7 +2479,8 @@
         }
       }
       const capResp = await sendMsg({ type: 'RESOURCE_CAPTURED_FOR_TAB', url: window.location.href });
-      for (const cf of (Array.isArray(capResp?.files) ? capResp.files : [])) {
+      const capFiles = Array.isArray(capResp?.files) ? capResp.files : [];
+      for (const cf of capFiles) {
         const existingItem = resourceItems.find((it) => (it.hash && it.hash === cf.hash) || (it.name === cf.name && (it.size || 0) === (cf.size || 0)));
         if (existingItem) {
           if (!existingItem.readable) {
@@ -2477,6 +2505,13 @@
           });
           changed = true;
         }
+      }
+      if (typeof ciLog === 'function') {
+        ciLog('capture-modal', {
+          convAttachments: (conv.attachments || []).length,
+          capturedForTab: capFiles.length,
+          vaultHits: resourceItems.filter((it) => it.readable && it.hash).length
+        });
       }
       if (changed) renderResources();
     })();
@@ -2707,7 +2742,18 @@
       if (capsuleData.linkFiles && capsuleData.resourceIds.length > 0 && savedCapsule?.id) {
         try { chrome.runtime.sendMessage({ type: 'RESOURCE_LINK', capsuleId: savedCapsule.id, hashes: capsuleData.resourceIds }); } catch (_) {}
       }
-      return savedCapsule || capsuleData;
+      const finalSaved = savedCapsule || capsuleData;
+      if (typeof ciLog === 'function') {
+        ciLog('save', {
+          capsuleId: String(finalSaved.id || '').slice(0, 8),
+          packLen: (capsuleData.resourcePack || '').length,
+          idsCount: (capsuleData.resourceIds || []).length,
+          detectedCount: (capsuleData.resourcesDetected || []).length,
+          includeSummary: !!capsuleData.includeSummary,
+          linkFiles: !!capsuleData.linkFiles
+        });
+      }
+      return finalSaved;
     }
 
     const saveBtn = overlay.querySelector('#ci-modal-save');
@@ -2836,6 +2882,19 @@
       e.stopPropagation();
       try {
         await navigator.clipboard.writeText(CapsuleUtils.formatWithSystemContext(capsule.content));
+        if (typeof ciLog === 'function') {
+          ciLog('inject', {
+            path: 'hud-copy',
+            capsuleId: String(capsule.id || '').slice(0, 8),
+            includeSummary: !!capsule.includeSummary,
+            packLen: (capsule.resourcePack || '').length,
+            idsCount: (capsule.resourceIds || []).length,
+            detectedCount: (capsule.resourcesDetected || []).length,
+            composeUsed: false,
+            bannerShown: false,
+            reason: 'clipboard-copy-no-banner'
+          });
+        }
         showToast('Copied to clipboard!', 'success');
       } catch (err) {
         showToast('Failed to copy to clipboard', 'error');
@@ -3360,7 +3419,7 @@
       } else handleCapture();
     }
     if (message.type === 'INJECT_CAPSULE') {
-      injectCapsuleById(message.capsuleId);
+      injectCapsuleById(message.capsuleId, 'message-inject');
     }
   });
 

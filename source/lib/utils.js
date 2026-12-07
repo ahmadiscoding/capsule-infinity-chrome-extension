@@ -2,7 +2,36 @@
 // Capsule Infinity - Utilities
 // ============================================
 
+let _ciDebugEnabled = false;
+let _ciDebugInitialized = false;
+function initCiDebugFlag() {
+  if (_ciDebugInitialized) return;
+  _ciDebugInitialized = true;
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.get('ciDebug', (res) => {
+        _ciDebugEnabled = res?.ciDebug === true;
+      });
+      chrome.storage.onChanged?.addListener((changes, area) => {
+        if (area === 'local' && changes.ciDebug) {
+          _ciDebugEnabled = changes.ciDebug.newValue === true;
+        }
+      });
+    }
+  } catch (_) {}
+}
+initCiDebugFlag();
+
+function ciLog(tag, objOrFn) {
+  if (!_ciDebugEnabled) return;
+  try {
+    const payload = typeof objOrFn === 'function' ? objOrFn() : objOrFn;
+    console.log(`[CI-RES] ${tag}`, payload);
+  } catch (_) {}
+}
+
 const CapsuleUtils = {
+  ciLog,
   platformInfo: {
     chatgpt:{name:'ChatGPT',color:'#10a37f',icon:'\u{1F7E2}'},claude:{name:'Claude',color:'#d97706',icon:'\u{1F7E0}'},gemini:{name:'Gemini',color:'#4285f4',icon:'\u{1F535}'},deepseek:{name:'DeepSeek',color:'#4f6df5',icon:'\u{1F7E3}'},gmail:{name:'Gmail',color:'#ea4335',icon:'\u{1F4E7}'},copilot:{name:'Copilot',color:'#00bcf2',icon:'\u{1F537}'},perplexity:{name:'Perplexity',color:'#20b2aa',icon:'\u{1F52E}'},poe:{name:'Poe',color:'#6c5ce7',icon:'\u{1F4AC}'},phind:{name:'Phind',color:'#45a29e',icon:'\u{1F50D}'},you:{name:'You.com',color:'#7c3aed',icon:'\u{1F3AF}'},kagi:{name:'Kagi',color:'#ffb703',icon:'\u26A1'},manual:{name:'Manual',color:'#6366f1',icon:'\u270F\uFE0F'},unknown:{name:'Other',color:'#6b7280',icon:'\u2753'}
   },
@@ -43,4 +72,4 @@ const CapsuleUtils = {
   detectPlatform() { const u=window.location.href; if(u.includes('chatgpt.com'))return'chatgpt';if(u.includes('claude.ai'))return'claude';if(u.includes('gemini.google.com'))return'gemini';if(u.includes('deepseek.com'))return'deepseek';if(u.includes('mail.google.com'))return'gmail';if(u.includes('copilot.microsoft.com'))return'copilot';if(u.includes('perplexity.ai'))return'perplexity';if(u.includes('poe.com'))return'poe';if(u.includes('phind.com'))return'phind';if(u.includes('you.com'))return'you';if(u.includes('kagi.com'))return'kagi';return'unknown'; },
   async copyToClipboard(text) { try{await navigator.clipboard.writeText(text);return true;}catch{const ta=document.createElement('textarea');ta.value=text;ta.style.cssText='position:fixed;left:-9999px';document.body.appendChild(ta);ta.select();document.execCommand('copy');document.body.removeChild(ta);return true;} }
 };
-if(typeof window!=='undefined')window.CapsuleUtils=CapsuleUtils;
+if(typeof window!=='undefined'){window.CapsuleUtils=CapsuleUtils;window.ciLog=ciLog;}

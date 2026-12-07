@@ -322,6 +322,19 @@ console.warn = function(...args) {
         const capsule = capsules.find(c => c.id === id);
         if (capsule?.content && Utils?.copyToClipboard) {
           await Utils.copyToClipboard(Utils.formatWithSystemContext(capsule.content));
+          if (typeof ciLog === 'function') {
+            ciLog('inject', {
+              path: 'popup-copy',
+              capsuleId: String(capsule.id || '').slice(0, 8),
+              includeSummary: !!capsule.includeSummary,
+              packLen: (capsule.resourcePack || '').length,
+              idsCount: (capsule.resourceIds || []).length,
+              detectedCount: (capsule.resourcesDetected || []).length,
+              composeUsed: false,
+              bannerShown: false,
+              reason: 'clipboard-copy-no-banner'
+            });
+          }
           showToast('Copied to clipboard!', 'success');
         }
       });

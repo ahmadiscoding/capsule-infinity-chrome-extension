@@ -643,6 +643,19 @@ console.warn = function(...args) {
         const capsule = state.capsules.find(c => c.id === btn.dataset.id);
         if (capsule?.content) {
           await Utils?.copyToClipboard(Utils.formatWithSystemContext(capsule.content));
+          if (typeof ciLog === 'function') {
+            ciLog('inject', {
+              path: 'sidebar-copy',
+              capsuleId: String(capsule.id || '').slice(0, 8),
+              includeSummary: !!capsule.includeSummary,
+              packLen: (capsule.resourcePack || '').length,
+              idsCount: (capsule.resourceIds || []).length,
+              detectedCount: (capsule.resourcesDetected || []).length,
+              composeUsed: false,
+              bannerShown: false,
+              reason: 'clipboard-copy-no-banner'
+            });
+          }
           showToast('Copied!', 'success');
         }
       });
@@ -700,6 +713,19 @@ console.warn = function(...args) {
         const capsule = capsules.find(c => c.id === id);
         if (capsule?.content) {
           Utils?.copyToClipboard(Utils.formatWithSystemContext(capsule.content));
+          if (typeof ciLog === 'function') {
+            ciLog('inject', {
+              path: 'sidebar-drop-copy',
+              capsuleId: String(capsule.id || '').slice(0, 8),
+              includeSummary: !!capsule.includeSummary,
+              packLen: (capsule.resourcePack || '').length,
+              idsCount: (capsule.resourceIds || []).length,
+              detectedCount: (capsule.resourcesDetected || []).length,
+              composeUsed: false,
+              bannerShown: false,
+              reason: 'clipboard-copy-no-banner'
+            });
+          }
           showToast('Capsule content copied! Now paste it anywhere.', 'success');
         }
       });
@@ -776,6 +802,19 @@ console.warn = function(...args) {
     const capsule = state.capsules.find(c => c.id === state.currentCapsuleId);
     if (capsule?.content) {
       await Utils?.copyToClipboard(Utils.formatWithSystemContext(capsule.content));
+      if (typeof ciLog === 'function') {
+        ciLog('inject', {
+          path: 'sidebar-detail-copy',
+          capsuleId: String(capsule.id || '').slice(0, 8),
+          includeSummary: !!capsule.includeSummary,
+          packLen: (capsule.resourcePack || '').length,
+          idsCount: (capsule.resourceIds || []).length,
+          detectedCount: (capsule.resourcesDetected || []).length,
+          composeUsed: false,
+          bannerShown: false,
+          reason: 'clipboard-copy-no-banner'
+        });
+      }
       showToast('Copied!', 'success');
     }
   });
