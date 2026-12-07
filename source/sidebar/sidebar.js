@@ -642,13 +642,16 @@ console.warn = function(...args) {
         e.stopPropagation();
         const capsule = state.capsules.find(c => c.id === btn.dataset.id);
         if (capsule?.content) {
-          const copyText = Utils?.formatCapsuleForClipboard ? Utils.formatCapsuleForClipboard(capsule) : Utils.formatWithSystemContext(capsule.content);
+          const mode = Utils?.chooseCopyMode ? await Utils.chooseCopyMode(btn, capsule) : 'context';
+          if (!mode) return;
+          const includeResources = mode === 'both';
+          const copyText = Utils?.formatCapsuleForClipboard ? Utils.formatCapsuleForClipboard(capsule, { includeResources }) : Utils.formatWithSystemContext(capsule.content);
           await Utils?.copyToClipboard(copyText);
           if (typeof ciLog === 'function') {
             ciLog('inject', {
               path: 'sidebar-copy',
               capsuleId: String(capsule.id || '').slice(0, 8),
-              includeSummary: !!capsule.includeSummary,
+              includeSummary: includeResources,
               packLen: (capsule.resourcePack || '').length,
               idsCount: (capsule.resourceIds || []).length,
               detectedCount: (capsule.resourcesDetected || []).length,
@@ -657,7 +660,8 @@ console.warn = function(...args) {
               reason: 'clipboard-copy-no-banner'
             });
           }
-          showToast('Copied!', 'success');
+          const toastMsg = Utils?.getCopyToastText ? Utils.getCopyToastText(mode, capsule, Utils._lastCopyModeWasStored) : 'Copied!';
+          showToast(toastMsg, 'success');
         }
       });
     });
@@ -706,20 +710,23 @@ console.warn = function(...args) {
         el.classList.add('drag-over');
       });
       el.addEventListener('dragleave', () => el.classList.remove('drag-over'));
-      el.addEventListener('drop', (e) => {
+      el.addEventListener('drop', async (e) => {
         e.preventDefault();
         el.classList.remove('drag-over');
         // Dragging capsule content
         const id = e.dataTransfer.getData('text/plain');
         const capsule = capsules.find(c => c.id === id);
         if (capsule?.content) {
-          const copyText = Utils?.formatCapsuleForClipboard ? Utils.formatCapsuleForClipboard(capsule) : Utils.formatWithSystemContext(capsule.content);
-          Utils?.copyToClipboard(copyText);
+          const mode = Utils?.chooseCopyMode ? await Utils.chooseCopyMode(el, capsule) : 'context';
+          if (!mode) return;
+          const includeResources = mode === 'both';
+          const copyText = Utils?.formatCapsuleForClipboard ? Utils.formatCapsuleForClipboard(capsule, { includeResources }) : Utils.formatWithSystemContext(capsule.content);
+          await Utils?.copyToClipboard(copyText);
           if (typeof ciLog === 'function') {
             ciLog('inject', {
               path: 'sidebar-drop-copy',
               capsuleId: String(capsule.id || '').slice(0, 8),
-              includeSummary: !!capsule.includeSummary,
+              includeSummary: includeResources,
               packLen: (capsule.resourcePack || '').length,
               idsCount: (capsule.resourceIds || []).length,
               detectedCount: (capsule.resourcesDetected || []).length,
@@ -728,7 +735,10 @@ console.warn = function(...args) {
               reason: 'clipboard-copy-no-banner'
             });
           }
-          showToast('Capsule content copied! Now paste it anywhere.', 'success');
+          const toastMsg = (capsule.resourcePack && Utils?.getCopyToastText)
+            ? Utils.getCopyToastText(mode, capsule, Utils._lastCopyModeWasStored)
+            : 'Capsule content copied! Now paste it anywhere.';
+          showToast(toastMsg, 'success');
         }
       });
     });
@@ -819,13 +829,17 @@ console.warn = function(...args) {
   $('#detailCopy').addEventListener('click', async () => {
     const capsule = state.capsules.find(c => c.id === state.currentCapsuleId);
     if (capsule?.content) {
-      const copyText = Utils?.formatCapsuleForClipboard ? Utils.formatCapsuleForClipboard(capsule) : Utils.formatWithSystemContext(capsule.content);
+      const btn = $('#detailCopy');
+      const mode = Utils?.chooseCopyMode ? await Utils.chooseCopyMode(btn, capsule) : 'context';
+      if (!mode) return;
+      const includeResources = mode === 'both';
+      const copyText = Utils?.formatCapsuleForClipboard ? Utils.formatCapsuleForClipboard(capsule, { includeResources }) : Utils.formatWithSystemContext(capsule.content);
       await Utils?.copyToClipboard(copyText);
       if (typeof ciLog === 'function') {
         ciLog('inject', {
           path: 'sidebar-detail-copy',
           capsuleId: String(capsule.id || '').slice(0, 8),
-          includeSummary: !!capsule.includeSummary,
+          includeSummary: includeResources,
           packLen: (capsule.resourcePack || '').length,
           idsCount: (capsule.resourceIds || []).length,
           detectedCount: (capsule.resourcesDetected || []).length,
@@ -834,7 +848,8 @@ console.warn = function(...args) {
           reason: 'clipboard-copy-no-banner'
         });
       }
-      showToast('Copied!', 'success');
+      const toastMsg = Utils?.getCopyToastText ? Utils.getCopyToastText(mode, capsule, Utils._lastCopyModeWasStored) : 'Copied!';
+      showToast(toastMsg, 'success');
     }
   });
 
@@ -1205,6 +1220,8 @@ console.warn = function(...args) {
     $('#toggleDragDrop').classList.toggle('on', settings.dragDropEnabled !== false);
     $('#toggleAutoSync').classList.toggle('on', settings.autoSync !== false);
     $('#toggleAutoCaptureFiles')?.classList.toggle('on', settings.autoCaptureFiles === true);
+    const copyModeSel = $('#selectResourceCopyMode');
+    if (copyModeSel) copyModeSel.value = settings.resourceCopyMode || 'ask';
     $('#settingApiUrl').value = result.apiBaseUrl || '';
     $('#settingGoogleClientId').value = result.googleClientId || '';
     $('#settingSupabaseUrl').value = result.supabaseUrl || '';
@@ -1284,6 +1301,15 @@ console.warn = function(...args) {
       }
       showToast(`${key.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase())} ${isOn ? 'enabled' : 'disabled'}`, 'info');
     });
+  });
+
+  $('#selectResourceCopyMode')?.addEventListener('change', async (e) => {
+    const val = e.target.value;
+    if (!['ask', 'context', 'both'].includes(val)) return;
+    if (Storage?.updateSettings) {
+      await Storage.updateSettings({ resourceCopyMode: val });
+    }
+    showToast('Copy preference saved', 'info');
   });
 
   // API URL

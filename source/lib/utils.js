@@ -46,18 +46,140 @@ const CapsuleUtils = {
     if (content.includes('[CAPSULE INFINITY SYSTEM CONTEXT]')) return content;
     return header + content;
   },
-  formatCapsuleForClipboard(c) {
+  formatCapsuleForClipboard(c, opts) {
     if (!c) return '';
+    const hasExplicit = opts && typeof opts.includeResources === 'boolean';
+    const includeSummary = hasExplicit ? opts.includeResources : !!c.includeSummary;
+    if (!includeSummary) return this.formatWithSystemContext(c.content || '');
     const body = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.composeInjectionText)
       ? CapsuleResourceTools.composeInjectionText({
           content: c.content || '',
-          includeSummary: c.includeSummary,
+          includeSummary: true,
           resourcePack: c.resourcePack,
           resourceDigest: c.resourceSummary?.text,
           resourcesDetected: c.resourcesDetected
         })
       : (c.content || '');
     return this.formatWithSystemContext(body);
+  },
+  _lastCopyModeWasStored: false,
+  getCopyToastText(mode, capsule, fromStored = false) {
+    const pack = (capsule && typeof capsule.resourcePack === 'string') ? capsule.resourcePack.trim() : '';
+    if (!pack) return 'Copied to clipboard!';
+    const tok = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.estimateTokens)
+      ? CapsuleResourceTools.estimateTokens(pack)
+      : Math.ceil(pack.length / 4);
+    if (mode === 'both') {
+      return fromStored
+        ? `Copied context + resources (~${tok} tokens). Change this in Settings.`
+        : `Copied context + resources (~${tok} tokens).`;
+    }
+    return fromStored ? 'Copied context only. Change this in Settings.' : 'Copied context only.';
+  },
+  async chooseCopyMode(anchorEl, capsule) {
+    this._lastCopyModeWasStored = false;
+    const pack = (capsule && typeof capsule.resourcePack === 'string') ? capsule.resourcePack.trim() : '';
+    if (!pack) return 'context';
+    let storedMode = 'ask';
+    try {
+      const settings = (typeof CapsuleStorage !== 'undefined' && CapsuleStorage.getSettings)
+        ? await CapsuleStorage.getSettings()
+        : ((await chrome.storage.local.get('settings'))?.settings || {});
+      if (settings.resourceCopyMode === 'context' || settings.resourceCopyMode === 'both') {
+        storedMode = settings.resourceCopyMode;
+      }
+    } catch (_) {}
+    if (storedMode === 'context' || storedMode === 'both') {
+      this._lastCopyModeWasStored = true;
+      return storedMode;
+    }
+    if (typeof document === 'undefined') return 'context';
+    document.querySelectorAll('.ci-copy-chooser-popover').forEach((el) => el.remove());
+
+    const tok = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.estimateTokens)
+      ? CapsuleResourceTools.estimateTokens(pack)
+      : Math.ceil(pack.length / 4);
+
+    return new Promise((resolve) => {
+      const isLight = typeof window !== 'undefined'
+        && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+        && document.documentElement && !document.documentElement.classList.contains('dark')
+        && (!document.body || getComputedStyle(document.body).backgroundColor === 'rgb(255, 255, 255)');
+      const bg = isLight ? '#ffffff' : '#1a1a2e';
+      const fg = isLight ? '#0f172a' : '#e2e8f0';
+      const muted = isLight ? '#475569' : '#94a3b8';
+      const border = isLight ? 'rgba(15,23,42,0.14)' : 'rgba(255,255,255,0.14)';
+      const btnBg = isLight ? '#f1f5f9' : 'rgba(255,255,255,0.07)';
+
+      const pop = document.createElement('div');
+      pop.className = 'ci-copy-chooser-popover';
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', 'Choose what to copy');
+      pop.style.cssText = `position:fixed;z-index:2147483647;width:236px;background:${bg};color:${fg};border:1px solid ${border};border-radius:10px;padding:10px;box-shadow:0 12px 32px rgba(0,0,0,0.45);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:12px;box-sizing:border-box;`;
+
+      const rect = anchorEl?.getBoundingClientRect ? anchorEl.getBoundingClientRect() : { left: window.innerWidth / 2 - 118, bottom: window.innerHeight / 2, top: window.innerHeight / 2 };
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - 244));
+      const preferBelow = rect.bottom + 145 < window.innerHeight;
+      const top = preferBelow ? Math.min(window.innerHeight - 145, rect.bottom + 6) : Math.max(8, rect.top - 138);
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+
+      pop.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+          <span style="font-weight:600;font-size:12px;">Include resources?</span>
+          <button type="button" class="ci-cc-close" aria-label="Close" style="background:none;border:none;color:${muted};cursor:pointer;font-size:15px;line-height:1;padding:0 2px;">&times;</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <button type="button" class="ci-cc-btn" data-choice="context" style="width:100%;text-align:left;padding:7px 9px;border-radius:7px;border:1px solid ${border};background:${btnBg};color:${fg};font-size:12px;font-weight:500;cursor:pointer;">Context only</button>
+          <button type="button" class="ci-cc-btn" data-choice="both" style="width:100%;text-align:left;padding:7px 9px;border-radius:7px;border:none;background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#ffffff;font-size:12px;font-weight:600;cursor:pointer;">Context + resources (~${tok} tokens)</button>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:11px;color:${muted};cursor:pointer;user-select:none;">
+          <input type="checkbox" class="ci-cc-remember" style="margin:0;" /> Remember my choice
+        </label>
+      `;
+
+      let settled = false;
+      const cleanup = () => {
+        document.removeEventListener('mousedown', onOutside, true);
+        document.removeEventListener('keydown', onKey, true);
+        pop.remove();
+      };
+      const finish = (choice) => {
+        if (settled) return;
+        settled = true;
+        const remember = !!pop.querySelector('.ci-cc-remember')?.checked;
+        cleanup();
+        if (choice && remember && typeof CapsuleStorage !== 'undefined' && CapsuleStorage.updateSettings) {
+          CapsuleStorage.updateSettings({ resourceCopyMode: choice }).catch(() => {});
+        }
+        resolve(choice);
+      };
+      const onOutside = (e) => {
+        if (!pop.contains(e.target)) finish(null);
+      };
+      const onKey = (e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          finish(null);
+        }
+      };
+
+      pop.querySelector('.ci-cc-close')?.addEventListener('click', (e) => { e.stopPropagation(); finish(null); });
+      pop.querySelectorAll('.ci-cc-btn').forEach((b) => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          finish(b.dataset.choice);
+        });
+      });
+
+      document.body.appendChild(pop);
+      setTimeout(() => {
+        if (!settled) {
+          document.addEventListener('mousedown', onOutside, true);
+          document.addEventListener('keydown', onKey, true);
+        }
+      }, 0);
+    });
   },
   formatForInjection(c) {
     let f=`--- Capsule: ${c.title} ---\nSource: ${this.getPlatformInfo(c.platform).name}`;

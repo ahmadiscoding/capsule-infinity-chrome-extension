@@ -369,7 +369,62 @@
   // ============================================================
   // INJECT CAPSULE CONTENT INTO THE INPUT
   // ============================================================
-  async function injectCapsuleById(id, sourcePath = 'injectCapsuleById') {
+  async function showInPageModeChooserBanner(capsule) {
+    const pack = (capsule && typeof capsule.resourcePack === 'string') ? capsule.resourcePack.trim() : '';
+    if (!pack) return 'context';
+    const tok = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.estimateTokens)
+      ? CapsuleResourceTools.estimateTokens(pack)
+      : Math.ceil(pack.length / 4);
+    document.querySelector('.ci-banner-mode-chooser')?.remove();
+    let wrapper = document.querySelector('.ci-banner-wrapper');
+    if (!wrapper) {
+      wrapper = document.createElement('div');
+      wrapper.className = 'ci-banner-wrapper';
+      document.body.appendChild(wrapper);
+    }
+    return new Promise((resolve) => {
+      const banner = document.createElement('div');
+      banner.className = 'ci-banner ci-banner-resource ci-banner-mode-chooser ci-banner-visible';
+      banner.innerHTML = `
+        <div class="ci-res-banner-head">
+          <span class="ci-banner-text">Insert this capsule with its resource summary?</span>
+          <button type="button" class="ci-banner-dismiss" id="ci-mode-chooser-close" aria-label="Dismiss">&times;</button>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+          <button type="button" class="ci-resource-btn-sm" data-mode="context">Context only</button>
+          <button type="button" class="ci-resource-btn-sm" data-mode="both" style="background:rgba(99,102,241,0.35);color:#fff;">Context + resources (~${tok} tokens)</button>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#94a3b8;cursor:pointer;">
+          <input type="checkbox" id="ci-mode-chooser-remember" style="margin:0;" /> Remember my choice
+        </label>
+      `;
+      let settled = false;
+      const done = (choice) => {
+        if (settled) return;
+        settled = true;
+        const remember = !!banner.querySelector('#ci-mode-chooser-remember')?.checked;
+        document.removeEventListener('keydown', onKey, true);
+        banner.remove();
+        if (choice && remember && typeof CapsuleStorage !== 'undefined' && CapsuleStorage.updateSettings) {
+          CapsuleStorage.updateSettings({ resourceCopyMode: choice }).catch(() => {});
+        }
+        resolve(choice);
+      };
+      const onKey = (e) => {
+        if (e.key === 'Escape') { e.stopPropagation(); done(null); }
+      };
+      banner.querySelector('#ci-mode-chooser-close')?.addEventListener('click', (e) => { e.stopPropagation(); done(null); });
+      banner.querySelectorAll('[data-mode]').forEach((b) => {
+        b.addEventListener('click', (e) => { e.stopPropagation(); done(b.dataset.mode); });
+      });
+      wrapper.appendChild(banner);
+      document.addEventListener('keydown', onKey, true);
+    });
+  }
+
+  async function injectCapsuleById(id, optsOrPath = 'injectCapsuleById') {
+    const opts = (typeof optsOrPath === 'string') ? { sourcePath: optsOrPath } : (optsOrPath || {});
+    const sourcePath = opts.sourcePath || 'injectCapsuleById';
     let capsule = null;
 
     // Try API first
@@ -389,11 +444,35 @@
       return;
     }
 
+    const hasLocalPack = !!(capsule.resourcePack && String(capsule.resourcePack).trim());
+    let effectiveIncludeSummary = !!capsule.includeSummary;
+    if (opts.mode === 'context' || opts.mode === 'both') {
+      effectiveIncludeSummary = opts.mode === 'both';
+    } else if (hasLocalPack) {
+      let storedMode = 'ask';
+      try {
+        const s = (typeof CapsuleStorage !== 'undefined' && CapsuleStorage.getSettings)
+          ? await CapsuleStorage.getSettings()
+          : ((await chrome.storage.local.get('settings'))?.settings || {});
+        if (s.resourceCopyMode === 'context' || s.resourceCopyMode === 'both') storedMode = s.resourceCopyMode;
+      } catch (_) {}
+      if (storedMode === 'ask') {
+        const chosen = await showInPageModeChooserBanner(capsule);
+        if (!chosen) {
+          if (typeof ciLog === 'function') ciLog('inject', { path: sourcePath, capsuleId: String(capsule.id || id || '').slice(0, 8), includeSummary: false, packLen: (capsule.resourcePack || '').length, idsCount: (capsule.resourceIds || []).length, detectedCount: (capsule.resourcesDetected || []).length, composeUsed: false, bannerShown: false, reason: 'chooser-cancelled' });
+          return;
+        }
+        effectiveIncludeSummary = chosen === 'both';
+      } else {
+        effectiveIncludeSummary = storedMode === 'both';
+      }
+    }
+
     const canCompose = typeof CapsuleResourceTools !== 'undefined' && typeof CapsuleResourceTools.composeInjectionText === 'function';
     const composedBody = canCompose
       ? CapsuleResourceTools.composeInjectionText({
           content: capsule.content || "",
-          includeSummary: capsule.includeSummary,
+          includeSummary: effectiveIncludeSummary,
           resourcePack: capsule.resourcePack,
           resourceDigest: capsule.resourceSummary?.text,
           resourcesDetected: capsule.resourcesDetected
@@ -408,7 +487,7 @@
       showToast('Copied! Paste into chat.', 'success');
       const hasRes = (capsule.resourceIds?.length > 0) || (capsule.resourcesDetected?.length > 0);
       const fallbackBanner = hasRes ? await showResourceReminderBanner(capsule) : false;
-      if (typeof ciLog === 'function') ciLog('inject', { path: sourcePath, capsuleId: String(capsule.id || id || '').slice(0, 8), includeSummary: !!capsule.includeSummary, packLen: (capsule.resourcePack || '').length, idsCount: (capsule.resourceIds || []).length, detectedCount: (capsule.resourcesDetected || []).length, composeUsed: canCompose, bannerShown: fallbackBanner, reason: 'no-input-fallback-copied' });
+      if (typeof ciLog === 'function') ciLog('inject', { path: sourcePath, capsuleId: String(capsule.id || id || '').slice(0, 8), includeSummary: effectiveIncludeSummary, packLen: (capsule.resourcePack || '').length, idsCount: (capsule.resourceIds || []).length, detectedCount: (capsule.resourcesDetected || []).length, composeUsed: canCompose, bannerShown: fallbackBanner, reason: 'no-input-fallback-copied' });
       return;
     }
 
@@ -2916,6 +2995,10 @@
   function showSaveSuccessToast(capsule, message = 'Capsule saved successfully!') {
     document.querySelectorAll('.ci-toast').forEach(t => t.remove());
 
+    const hasPack = !!(capsule?.resourcePack && String(capsule.resourcePack).trim());
+    const copyBtnsHtml = hasPack
+      ? `<button class="ci-toast-hud-btn ci-toast-copy-btn" id="ci-hud-copy-ctx">Copy context</button><button class="ci-toast-hud-btn ci-toast-copy-btn" id="ci-hud-copy-both">Copy + resources</button>`
+      : `<button class="ci-toast-hud-btn ci-toast-copy-btn" id="ci-hud-copy-btn">📋 Copy to Clipboard</button>`;
     const toast = document.createElement('div');
     toast.className = 'ci-toast ci-toast-success ci-toast-hud';
     toast.innerHTML = `
@@ -2924,9 +3007,7 @@
         <span class="ci-toast-hud-message">${CapsuleUtils.sanitize(message)}</span>
       </div>
       <div class="ci-toast-hud-actions">
-        <button class="ci-toast-hud-btn ci-toast-copy-btn" id="ci-hud-copy-btn">
-          📋 Copy to Clipboard
-        </button>
+        ${copyBtnsHtml}
         <button class="ci-toast-hud-btn ci-toast-delete-btn" id="ci-hud-delete-btn">
           🗑 Delete Now
         </button>
@@ -2936,7 +3017,6 @@
     document.body.appendChild(toast);
 
     let dismissTimeout;
-    const copyBtn = toast.querySelector('#ci-hud-copy-btn');
     const deleteBtn = toast.querySelector('#ci-hud-delete-btn');
 
     const closeToast = () => {
@@ -2945,16 +3025,17 @@
       setTimeout(() => toast.remove(), 300);
     };
 
-    copyBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
+    const doHudCopy = async (includeResources) => {
       try {
-        const copyText = CapsuleUtils.formatCapsuleForClipboard ? CapsuleUtils.formatCapsuleForClipboard(capsule) : CapsuleUtils.formatWithSystemContext(capsule.content);
+        const copyText = CapsuleUtils.formatCapsuleForClipboard
+          ? CapsuleUtils.formatCapsuleForClipboard(capsule, { includeResources })
+          : CapsuleUtils.formatWithSystemContext(capsule.content);
         await navigator.clipboard.writeText(copyText);
         if (typeof ciLog === 'function') {
           ciLog('inject', {
             path: 'hud-copy',
             capsuleId: String(capsule.id || '').slice(0, 8),
-            includeSummary: !!capsule.includeSummary,
+            includeSummary: !!includeResources,
             packLen: (capsule.resourcePack || '').length,
             idsCount: (capsule.resourceIds || []).length,
             detectedCount: (capsule.resourcesDetected || []).length,
@@ -2963,12 +3044,19 @@
             reason: 'clipboard-copy-no-banner'
           });
         }
-        showToast('Copied to clipboard!', 'success');
+        const msg = hasPack && CapsuleUtils.getCopyToastText
+          ? CapsuleUtils.getCopyToastText(includeResources ? 'both' : 'context', capsule, false)
+          : 'Copied to clipboard!';
+        showToast(msg, 'success');
       } catch (err) {
         showToast('Failed to copy to clipboard', 'error');
       }
       closeToast();
-    });
+    };
+
+    toast.querySelector('#ci-hud-copy-btn')?.addEventListener('click', (e) => { e.stopPropagation(); doHudCopy(false); });
+    toast.querySelector('#ci-hud-copy-ctx')?.addEventListener('click', (e) => { e.stopPropagation(); doHudCopy(false); });
+    toast.querySelector('#ci-hud-copy-both')?.addEventListener('click', (e) => { e.stopPropagation(); doHudCopy(true); });
 
     deleteBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
