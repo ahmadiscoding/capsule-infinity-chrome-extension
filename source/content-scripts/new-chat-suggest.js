@@ -158,10 +158,14 @@
   let spaActive = false;
   let urlPollTimer = null;
   let onUrlChangeCallback = null;
+  let activeChipCleanup = null;
+  let shownForCurrentLoad = false;
 
   function handlePossibleUrlChange() {
     if (location.href !== lastHref) {
       lastHref = location.href;
+      shownForCurrentLoad = false;
+      hideChip();
       if (typeof onUrlChangeCallback === 'function') onUrlChangeCallback(lastHref);
     }
   }
@@ -196,10 +200,357 @@
     }
   }
 
+  function hideChip() {
+    if (typeof activeChipCleanup === 'function') {
+      try { activeChipCleanup(); } catch (_) {}
+      activeChipCleanup = null;
+    }
+  }
+
+  function isDarkTheme() {
+    try {
+      const html = document.documentElement;
+      const body = document.body;
+      const cls = `${html?.className || ''} ${body?.className || ''}`.toLowerCase();
+      const attr = `${html?.getAttribute('data-theme') || ''} ${html?.getAttribute('data-color-mode') || ''}`.toLowerCase();
+      if (cls.includes('light') || attr.includes('light')) {
+        if (!cls.includes('dark') && !attr.includes('dark')) return false;
+      }
+      if (cls.includes('dark') || attr.includes('dark')) return true;
+      if (body) {
+        const bg = getComputedStyle(body).backgroundColor || '';
+        const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+        if (m) {
+          const lum = (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000;
+          return lum < 128;
+        }
+      }
+      return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    } catch (_) {
+      return true;
+    }
+  }
+
+  function waitForComposer(timeoutMs = SUGGEST_LIMITS.COMPOSER_WAIT_MS) {
+    return new Promise((resolve) => {
+      const findBox = () => (window.__capsuleInfinityHelpers?.findDialogueBox ? window.__capsuleInfinityHelpers.findDialogueBox() : null);
+      const immediate = findBox();
+      if (immediate) { resolve(immediate); return; }
+      const deadline = Date.now() + timeoutMs;
+      const timer = setInterval(() => {
+        const box = findBox();
+        if (box) {
+          clearInterval(timer);
+          resolve(box);
+        } else if (Date.now() >= deadline) {
+          clearInterval(timer);
+          resolve(null);
+        }
+      }, 250);
+    });
+  }
+
+  function renderChip({ suggestion, filesOnDevice = 0, composer, onUsed, onDismissed, onTurnOff, onActionClick }) {
+    hideChip();
+    if (!suggestion || !composer) return false;
+    shownForCurrentLoad = true;
+
+    const host = document.createElement('div');
+    host.setAttribute('data-ci-suggest-host', '1');
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const dark = isDarkTheme();
+
+    const colors = dark
+      ? {
+          bg: 'rgba(24, 24, 40, 0.96)',
+          border: 'rgba(129, 140, 248, 0.35)',
+          fg: '#f1f5f9',
+          sub: '#94a3b8',
+          secBg: 'rgba(255, 255, 255, 0.09)',
+          secFg: '#e2e8f0',
+          link: '#a5b4fc',
+          err: '#fca5a5'
+        }
+      : {
+          bg: 'rgba(255, 255, 255, 0.97)',
+          border: 'rgba(99, 102, 241, 0.3)',
+          fg: '#0f172a',
+          sub: '#475569',
+          secBg: '#f1f5f9',
+          secFg: '#1e293b',
+          link: '#4f46e5',
+          err: '#dc2626'
+        };
+
+    const style = document.createElement('style');
+    style.textContent = `
+      .wrap {
+        position: fixed;
+        z-index: 2147483645;
+        left: 50%;
+        bottom: 96px;
+        transform: translateX(-50%);
+        max-width: min(92vw, 560px);
+        background: ${colors.bg};
+        color: ${colors.fg};
+        border: 1px solid ${colors.border};
+        border-radius: 999px;
+        padding: 8px 14px;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+        backdrop-filter: blur(10px);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        font-size: 12px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        box-sizing: border-box;
+      }
+      .wrap.expanded { border-radius: 16px; flex-wrap: wrap; }
+      .icon { flex-shrink: 0; display: flex; align-items: center; }
+      .meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+      .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .sub { font-size: 11px; color: ${colors.sub}; white-space: nowrap; }
+      .err { font-size: 11px; color: ${colors.err}; display: none; }
+      .actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+      button {
+        font-family: inherit;
+        cursor: pointer;
+        border-radius: 999px;
+        font-size: 11px;
+        line-height: 1.2;
+        padding: 5px 10px;
+        border: none;
+        white-space: nowrap;
+      }
+      button:focus-visible { outline: 2px solid #6366f1; outline-offset: 1px; }
+      .btn-pri { background: linear-gradient(135deg, #6366f1, #8b5cf6); color: #ffffff; font-weight: 600; }
+      .btn-sec { background: ${colors.secBg}; color: ${colors.secFg}; font-weight: 500; }
+      .btn-link { background: transparent; color: ${colors.link}; padding: 4px 6px; text-decoration: underline; }
+      .btn-close { background: transparent; color: ${colors.sub}; font-size: 15px; padding: 2px 5px; line-height: 1; }
+      .btn-close:hover { color: ${colors.fg}; }
+    `;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'wrap';
+    wrap.setAttribute('role', 'status');
+    wrap.setAttribute('aria-live', 'polite');
+
+    const icon = document.createElement('span');
+    icon.className = 'icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="1" y="5" width="14" height="6" rx="3" fill="#6366f1" opacity="0.25"/><rect x="2" y="5.5" width="12" height="5" rx="2.5" fill="#6366f1"/><circle cx="8" cy="8" r="1.2" fill="#ffffff"/></svg>`;
+
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'title';
+    titleEl.textContent = `Continue \u201C${suggestion.title}\u201D?`;
+    meta.appendChild(titleEl);
+
+    let subText = '';
+    if (suggestion.fileCount > 0 && !suggestion.hasPack && filesOnDevice === 0) {
+      subText = `${suggestion.fileCount} file${suggestion.fileCount === 1 ? '' : 's'} (not on this device)`;
+    } else if (suggestion.fileCount > 0 && suggestion.hasPack) {
+      subText = `${suggestion.fileCount} file${suggestion.fileCount === 1 ? '' : 's'} \u00B7 ~${suggestion.packTokens} tokens`;
+    } else if (suggestion.hasPack) {
+      subText = `~${suggestion.packTokens} tokens`;
+    } else if (suggestion.fileCount > 0) {
+      subText = `${suggestion.fileCount} file${suggestion.fileCount === 1 ? '' : 's'}`;
+    }
+    if (subText) {
+      const subEl = document.createElement('div');
+      subEl.className = 'sub';
+      subEl.textContent = subText;
+      meta.appendChild(subEl);
+    }
+
+    const errEl = document.createElement('div');
+    errEl.className = 'err';
+    meta.appendChild(errEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+
+    const insertBtn = document.createElement('button');
+    insertBtn.type = 'button';
+    insertBtn.className = (suggestion.hasPack || filesOnDevice > 0) ? 'btn-sec' : 'btn-pri';
+    insertBtn.textContent = 'Insert';
+    insertBtn.setAttribute('aria-label', 'Insert capsule context into chat');
+    actions.appendChild(insertBtn);
+
+    let insertBothBtn = null;
+    if (suggestion.hasPack || filesOnDevice > 0) {
+      insertBothBtn = document.createElement('button');
+      insertBothBtn.type = 'button';
+      insertBothBtn.className = 'btn-pri';
+      insertBothBtn.textContent = 'Insert + resources';
+      insertBothBtn.setAttribute('aria-label', 'Insert capsule context and resources into chat');
+      actions.appendChild(insertBothBtn);
+    }
+
+    const otherBtn = document.createElement('button');
+    otherBtn.type = 'button';
+    otherBtn.className = 'btn-link';
+    otherBtn.textContent = 'Choose another';
+    otherBtn.setAttribute('aria-label', 'Open Capsule Infinity sidebar to choose another capsule');
+    actions.appendChild(otherBtn);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn-close';
+    closeBtn.textContent = '\u00D7';
+    closeBtn.setAttribute('aria-label', 'Dismiss suggestion');
+    actions.appendChild(closeBtn);
+
+    wrap.appendChild(icon);
+    wrap.appendChild(meta);
+    wrap.appendChild(actions);
+    shadow.appendChild(style);
+    shadow.appendChild(wrap);
+    (document.documentElement || document.body).appendChild(host);
+
+    const positionChip = () => {
+      try {
+        const cRect = composer.getBoundingClientRect ? composer.getBoundingClientRect() : null;
+        let leftPx = window.innerWidth / 2;
+        let bottomPx = 96;
+        if (cRect && cRect.width > 0 && cRect.height > 0) {
+          leftPx = cRect.left + cRect.width / 2;
+          bottomPx = Math.max(96, window.innerHeight - cRect.top + 12);
+        }
+        const bannerWrap = document.querySelector('.ci-banner-wrapper');
+        if (bannerWrap) {
+          const bRect = bannerWrap.getBoundingClientRect();
+          if (bRect.width > 0 && bRect.height > 0) {
+            const neededBottom = window.innerHeight - bRect.top + 12;
+            if (neededBottom > bottomPx) bottomPx = neededBottom;
+          }
+        }
+        bottomPx = Math.min(bottomPx, Math.max(96, window.innerHeight - 72));
+        wrap.style.left = `${Math.round(leftPx)}px`;
+        wrap.style.bottom = `${Math.round(bottomPx)}px`;
+      } catch (_) {}
+    };
+    positionChip();
+
+    let ro = null;
+    if (typeof ResizeObserver === 'function') {
+      try {
+        ro = new ResizeObserver(positionChip);
+        ro.observe(composer);
+      } catch (_) {}
+    }
+    window.addEventListener('resize', positionChip);
+
+    const onComposerInput = () => {
+      if (getComposerText(composer).trim().length > 0) hideChip();
+    };
+    composer.addEventListener('input', onComposerInput);
+    const typingPoll = setInterval(onComposerInput, 500);
+    const autoHideTimer = setTimeout(hideChip, SUGGEST_LIMITS.AUTO_HIDE_MS);
+
+    let dismissNoteTimer = null;
+    const onShadowKeydown = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        triggerDismiss();
+      }
+    };
+    shadow.addEventListener('keydown', onShadowKeydown);
+
+    const doCleanup = () => {
+      if (ro) { try { ro.disconnect(); } catch (_) {} ro = null; }
+      window.removeEventListener('resize', positionChip);
+      composer.removeEventListener('input', onComposerInput);
+      clearInterval(typingPoll);
+      clearTimeout(autoHideTimer);
+      if (dismissNoteTimer) clearTimeout(dismissNoteTimer);
+      shadow.removeEventListener('keydown', onShadowKeydown);
+      host.remove();
+    };
+    activeChipCleanup = doCleanup;
+
+    const runInsert = async (mode, tryAttach, actionName) => {
+      if (typeof onActionClick === 'function') onActionClick(actionName, suggestion);
+      insertBtn.disabled = true;
+      if (insertBothBtn) insertBothBtn.disabled = true;
+      errEl.style.display = 'none';
+      try {
+        if (typeof window.__capsuleInfinityInject !== 'function') {
+          throw new Error('Inject helper unavailable');
+        }
+        const res = await window.__capsuleInfinityInject(suggestion.id, {
+          mode,
+          tryAttach,
+          sourcePath: 'new-chat-chip'
+        });
+        if (res && res.ok === false) throw new Error('Insert failed');
+        if (typeof onUsed === 'function') await onUsed(suggestion.id);
+        hideChip();
+      } catch (_) {
+        wrap.classList.add('expanded');
+        errEl.textContent = 'Could not insert. Open Capsule Infinity to copy it instead.';
+        errEl.style.display = 'block';
+        insertBtn.disabled = false;
+        if (insertBothBtn) insertBothBtn.disabled = false;
+      }
+    };
+
+    const triggerDismiss = async () => {
+      if (typeof onActionClick === 'function') onActionClick('dismiss', suggestion);
+      if (typeof onDismissed === 'function') {
+        try { await onDismissed(suggestion.id); } catch (_) {}
+      }
+      wrap.innerHTML = '';
+      wrap.classList.remove('expanded');
+      const note = document.createElement('span');
+      note.textContent = 'Dismissed.';
+      const offBtn = document.createElement('button');
+      offBtn.type = 'button';
+      offBtn.className = 'btn-link';
+      offBtn.textContent = 'Turn off suggestions';
+      offBtn.setAttribute('aria-label', 'Turn off new-chat suggestions');
+      offBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (typeof onTurnOff === 'function') {
+          try { await onTurnOff(); } catch (_) {}
+        }
+        hideChip();
+      });
+      wrap.appendChild(note);
+      wrap.appendChild(offBtn);
+      dismissNoteTimer = setTimeout(hideChip, 4000);
+    };
+
+    insertBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      runInsert('context', false, 'insert');
+    });
+    insertBothBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      runInsert('both', true, 'insert-both');
+    });
+    otherBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (typeof onActionClick === 'function') onActionClick('choose-another', suggestion);
+      try { chrome.runtime.sendMessage({ type: 'OPEN_SIDEBAR' }); } catch (_) {}
+    });
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      triggerDismiss();
+    });
+
+    return true;
+  }
+
   window.__capsuleNewChatSuggest = {
     SUGGEST_LIMITS,
     isNewChat,
+    waitForComposer,
+    renderChip,
+    hideChip,
     startSpaWatcher,
-    stopSpaWatcher
+    stopSpaWatcher,
+    hasShownForCurrentLoad: () => shownForCurrentLoad
   };
 })();
