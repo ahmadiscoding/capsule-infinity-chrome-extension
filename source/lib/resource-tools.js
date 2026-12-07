@@ -6,8 +6,13 @@
 const CAPSULE_LIMITS = {
   LAYER1_TOKEN_BUDGET: 2000,
   WARN_TOKENS: 4000,
-  MAX_FILE_BYTES: 10 * 1024 * 1024, // Placeholder 10 MB cap until spike tuning
-  CHARS_PER_TOKEN: 4 // Rough estimate (~4 chars per token)
+  MAX_FILE_BYTES: 10 * 1024 * 1024,            // Placeholder 10 MB cap for text/markdown/code
+  MAX_PDF_BYTES: 100 * 1024 * 1024,            // Placeholder 100 MB cap for manual PDF add
+  PDF_AUTO_CAPTURE_MAX_BYTES: 25 * 1024 * 1024,// Placeholder 25 MB cap for auto-captured PDFs
+  PDF_AUTO_PARSE_MAX_BYTES: 25 * 1024 * 1024,  // Placeholder 25 MB cap for auto-parsing PDFs
+  PDF_MAX_PAGES: 1500,                         // Placeholder max PDF pages to parse
+  PDF_MAX_CHARS: 5000000,                      // Placeholder max extracted PDF chars
+  CHARS_PER_TOKEN: 4                           // Rough estimate (~4 chars per token)
 };
 
 const CapsuleResourceTools = {

@@ -2528,17 +2528,20 @@
         item = { name: file.name, type: fType, size: file.size, hash: null, readable: false, tokens: 0, uploadingProgress: '' };
         resourceItems.push(item);
       }
-      if (fType === 'pdf' || fType === 'image' || fType === 'unsupported') {
+      if (fType === 'image' || fType === 'unsupported') {
         item.uploadingProgress = '';
         renderResources();
-        showToast('Not supported yet (only text, markdown, and code files are supported)', 'info');
+        showToast('Not supported yet (only text, markdown, code, and PDF files are supported)', 'info');
         return;
       }
-      const maxBytes = typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES : (10 * 1024 * 1024);
+      const limits = typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.CAPSULE_LIMITS : null;
+      const maxBytes = fType === 'pdf'
+        ? (limits?.MAX_PDF_BYTES || (100 * 1024 * 1024))
+        : (limits?.MAX_FILE_BYTES || (10 * 1024 * 1024));
       if (file.size > maxBytes) {
         item.uploadingProgress = '';
         renderResources();
-        showToast('File exceeds 10 MB limit', 'error');
+        showToast(fType === 'pdf' ? 'PDF exceeds 100 MB limit' : 'File exceeds 10 MB limit', 'error');
         return;
       }
       const uploadId = 'up_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
@@ -2546,12 +2549,11 @@
       renderResources();
       const startRes = await sendMsg({ type: 'RESOURCE_PUT_START', uploadId, meta: { name: file.name, mime: file.type, size: file.size } });
       if (startRes.error) { item.uploadingProgress = ''; renderResources(); showToast(startRes.error, 'error'); return; }
-      const buf = await file.arrayBuffer();
-      const bytes = new Uint8Array(buf);
       const CHUNK = 512 * 1024;
-      const totalChunks = Math.max(1, Math.ceil(bytes.length / CHUNK));
+      const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK));
       for (let i = 0; i < totalChunks; i++) {
-        const slice = bytes.subarray(i * CHUNK, (i + 1) * CHUNK);
+        const sliceBuf = await file.slice(i * CHUNK, (i + 1) * CHUNK).arrayBuffer();
+        const slice = new Uint8Array(sliceBuf);
         let bin = '';
         for (let j = 0; j < slice.length; j += 8192) {
           bin += String.fromCharCode.apply(null, slice.subarray(j, j + 8192));
@@ -2568,6 +2570,8 @@
       item.hash = endRes.hash;
       item.readable = !!endRes.readable;
       item.tokens = endRes.tokens || 0;
+      item.parseStatus = endRes.parseStatus || (item.readable ? 'ok' : 'pending');
+      item.pages = endRes.pages || 0;
       renderResources();
     }
 

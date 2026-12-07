@@ -632,8 +632,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ error: 'INVALID_UPLOAD_ID' });
           return false;
         }
+        const m = meta || {};
+        const isSiteText = m.siteText === true;
+        const origType = m.origType || CapsuleResourceTools.classifyFile(m.name, m.mime);
+        const maxBytes = (!isSiteText && origType === 'pdf')
+          ? CapsuleResourceTools.CAPSULE_LIMITS.MAX_PDF_BYTES
+          : CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES;
         activeResourceUploads[uploadId] = {
-          meta: meta || {},
+          meta: m,
+          maxBytes,
           chunks: [],
           totalBytes: 0
         };
@@ -656,7 +663,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
         upload.totalBytes += bytes.byteLength;
-        if (upload.totalBytes > CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES) {
+        const maxBytes = upload.maxBytes || CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES;
+        if (upload.totalBytes > maxBytes) {
           delete activeResourceUploads[uploadId];
           sendResponse({ error: 'FILE_TOO_LARGE' });
           return false;
@@ -685,16 +693,52 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const isSiteText = upload.meta?.siteText === true;
           const origType = upload.meta?.origType || CapsuleResourceTools.classifyFile(name, mime);
           let fileType = isSiteText ? 'text' : origType;
-          if (!isSiteText && (fileType === 'pdf' || fileType === 'image')) {
+          if (!isSiteText && fileType === 'image') {
             sendResponse({ error: 'UNSUPPORTED_FILE_TYPE', fileType });
             return;
           }
           const blob = new Blob(upload.chunks, { type: mime });
-          if (blob.size > CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES) {
+          const maxBytes = (!isSiteText && fileType === 'pdf')
+            ? CapsuleResourceTools.CAPSULE_LIMITS.MAX_PDF_BYTES
+            : CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES;
+          if (blob.size > maxBytes) {
             sendResponse({ error: 'FILE_TOO_LARGE' });
             return;
           }
           const buf = await blob.arrayBuffer();
+          if (!isSiteText && fileType === 'pdf') {
+            const hash = await CapsuleResourceTools.sha256Hex(buf);
+            const existing = await CapsuleVault.getResource(hash);
+            if (existing) {
+              await recordCapturedForTab(sender, { hash, name: existing.name || name, size: existing.size ?? blob.size, type: 'pdf', at: Date.now() });
+              sendResponse({
+                hash,
+                readable: !!existing.readable,
+                tokens: existing.tokens || 0,
+                parseStatus: existing.parseStatus || (existing.readable ? 'ok' : 'pending'),
+                pages: existing.pages || 0,
+                fileType: 'pdf',
+                deduped: true
+              });
+              return;
+            }
+            await CapsuleVault.putResource({
+              hash,
+              name,
+              type: 'pdf',
+              origType: 'pdf',
+              mime: mime || 'application/pdf',
+              size: blob.size,
+              blob,
+              readable: false,
+              parseStatus: 'pending',
+              tokens: 0,
+              addedAt: Date.now()
+            });
+            await recordCapturedForTab(sender, { hash, name, size: blob.size, type: 'pdf', at: Date.now() });
+            sendResponse({ hash, readable: false, tokens: 0, parseStatus: 'pending', pages: 0, fileType: 'pdf', deduped: false });
+            return;
+          }
           if (!isSiteText && fileType === 'unknown') {
             const sniff = new Uint8Array(buf, 0, Math.min(8192, buf.byteLength));
             for (let i = 0; i < sniff.length; i++) {
@@ -715,7 +759,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const existing = await CapsuleVault.getResource(hash);
           if (existing) {
             await recordCapturedForTab(sender, { hash, name: existing.name || name, size: existing.size ?? blob.size, type: existing.type || fileType, at: Date.now() });
-            sendResponse({ hash, readable: !!existing.readable, tokens: existing.tokens || 0 });
+            sendResponse({ hash, readable: !!existing.readable, tokens: existing.tokens || 0, parseStatus: existing.parseStatus || (existing.readable ? 'ok' : 'pending') });
             return;
           }
           const text = new TextDecoder().decode(buf);
@@ -729,13 +773,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             size: blob.size,
             blob,
             readable: true,
+            parseStatus: 'ok',
             tokens,
             addedAt: Date.now()
           });
           const chunks = CapsuleResourceTools.splitIntoChunks(text, { fileType });
           await CapsuleVault.putChunks(hash, chunks);
           await recordCapturedForTab(sender, { hash, name, size: blob.size, type: fileType, at: Date.now() });
-          sendResponse({ hash, readable: true, tokens });
+          sendResponse({ hash, readable: true, tokens, parseStatus: 'ok' });
         } catch (err) {
           sendResponse({ error: err?.message || 'RESOURCE_PUT_FAILED' });
         }
@@ -831,7 +876,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           for (const item of merged) {
             const rec = await CapsuleVault.getResource(item.hash).catch(() => null);
             if (rec) {
-              files.push({ hash: rec.hash, name: rec.name, type: rec.type, size: rec.size, tokens: rec.tokens || 0 });
+              files.push({
+                hash: rec.hash,
+                name: rec.name,
+                type: rec.origType || rec.type,
+                size: rec.size,
+                readable: !!rec.readable,
+                parseStatus: rec.parseStatus || (rec.readable ? 'ok' : 'pending'),
+                pages: rec.pages || 0,
+                tokens: rec.tokens || 0
+              });
             }
           }
           sendResponse({ files });
@@ -866,7 +920,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             sendResponse({ error: 'RESOURCE_NOT_FOUND' });
             return;
           }
-          if (rec.blob.size > CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES) {
+          const maxGetBytes = (rec.origType === 'pdf' || rec.type === 'pdf')
+            ? CapsuleResourceTools.CAPSULE_LIMITS.MAX_PDF_BYTES
+            : CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES;
+          if (rec.blob.size > maxGetBytes) {
             sendResponse({ error: 'FILE_TOO_LARGE' });
             return;
           }

@@ -62,7 +62,7 @@ const CapsuleVault = {
     });
   },
 
-  async putResource({ hash, name, type, origType, mime, size, blob, readable, addedAt, tokens }) {
+  async putResource({ hash, name, type, origType, mime, size, blob, readable, addedAt, tokens, parseStatus, pages, parseError, truncated, outline }) {
     if (!hash) throw new Error('putResource requires hash');
     const db = await this.open();
     const tx = db.transaction(['resources'], 'readwrite');
@@ -79,11 +79,31 @@ const CapsuleVault = {
         blob: blob || null,
         readable: !!readable,
         tokens: tokens || 0,
+        ...(parseStatus ? { parseStatus } : {}),
+        ...(typeof pages === 'number' ? { pages } : {}),
+        ...(parseError ? { parseError } : {}),
+        ...(typeof truncated === 'boolean' ? { truncated } : {}),
+        ...(Array.isArray(outline) ? { outline } : {}),
         addedAt: addedAt || Date.now()
       });
     }
     await this._txComplete(tx);
     return !existing;
+  },
+
+  async updateResource(hash, patch) {
+    if (!hash) throw new Error('updateResource requires hash');
+    const db = await this.open();
+    const tx = db.transaction(['resources'], 'readwrite');
+    const store = tx.objectStore('resources');
+    const existing = await this._reqToPromise(store.get(hash));
+    if (!existing) {
+      await this._txComplete(tx);
+      return false;
+    }
+    store.put({ ...existing, ...(patch && typeof patch === 'object' ? patch : {}), hash });
+    await this._txComplete(tx);
+    return true;
   },
 
   async getResource(hash) {

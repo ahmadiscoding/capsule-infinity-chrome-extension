@@ -64,17 +64,19 @@
     if (typeof CapsuleResourceTools === 'undefined') return;
     capturing = true;
     try {
-      const maxBytes = CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES;
+      const limits = CapsuleResourceTools.CAPSULE_LIMITS;
       const CHUNK = 512 * 1024;
       for (const file of Array.from(fileList)) {
         try {
-          if (!file || file.size > maxBytes) {
-            diagLog('auto-capture', { eventType, size: file?.size || 0, accepted: false, reason: 'exceeds-max-bytes' });
+          if (!file) continue;
+          const fType = CapsuleResourceTools.classifyFile(file.name, file.type);
+          if (!['text', 'markdown', 'code', 'unknown', 'pdf'].includes(fType)) {
+            diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: `unsupported-${fType}` });
             continue;
           }
-          const fType = CapsuleResourceTools.classifyFile(file.name, file.type);
-          if (!['text', 'markdown', 'code', 'unknown'].includes(fType)) {
-            diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: `unsupported-${fType}` });
+          const maxBytes = fType === 'pdf' ? limits.PDF_AUTO_CAPTURE_MAX_BYTES : limits.MAX_FILE_BYTES;
+          if (file.size > maxBytes) {
+            diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'exceeds-max-bytes' });
             continue;
           }
           if (fType === 'unknown' && !(await isUnknownUtf8Text(file))) {

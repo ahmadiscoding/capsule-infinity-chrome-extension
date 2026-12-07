@@ -173,6 +173,17 @@ async function runTest(name, fn) {
     assert.strictEqual(RT.cleanSeedText(withQuestion, 200), 'How do I rotate the JWT secret in Supabase?');
   });
 
+  await runTest('CAPSULE_LIMITS defines PDF limits while preserving MAX_FILE_BYTES', () => {
+    assert.strictEqual(RT.CAPSULE_LIMITS.MAX_FILE_BYTES, 10 * 1024 * 1024);
+    assert.strictEqual(RT.CAPSULE_LIMITS.MAX_PDF_BYTES, 100 * 1024 * 1024);
+    assert.strictEqual(RT.CAPSULE_LIMITS.PDF_AUTO_CAPTURE_MAX_BYTES, 25 * 1024 * 1024);
+    assert.strictEqual(RT.CAPSULE_LIMITS.PDF_AUTO_PARSE_MAX_BYTES, 25 * 1024 * 1024);
+    assert.strictEqual(RT.CAPSULE_LIMITS.PDF_MAX_PAGES, 1500);
+    assert.strictEqual(RT.CAPSULE_LIMITS.PDF_MAX_CHARS, 5000000);
+    assert.strictEqual(RT.classifyFile('report.PDF'), 'pdf');
+    assert.strictEqual(RT.classifyFile('blob', 'application/pdf'), 'pdf');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 })();
