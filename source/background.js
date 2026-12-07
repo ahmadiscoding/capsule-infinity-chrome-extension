@@ -3,11 +3,11 @@
 // ============================================
 
 try {
-  importScripts('lib/supabase-js.js', 'lib/supabase-client.js', 'lib/resource-tools.js', 'lib/vault.js');
+  importScripts('lib/supabase-js.js', 'lib/supabase-client.js', 'lib/storage.js', 'lib/resource-tools.js', 'lib/vault.js');
 } catch (e) {
   console.warn('[Background] importScripts relative failed, trying root-relative path:', e);
   try {
-    importScripts('/lib/supabase-js.js', '/lib/supabase-client.js', '/lib/resource-tools.js', '/lib/vault.js');
+    importScripts('/lib/supabase-js.js', '/lib/supabase-client.js', '/lib/storage.js', '/lib/resource-tools.js', '/lib/vault.js');
   } catch (err) {
     console.error('[Background] importScripts failed to load Supabase libraries:', err);
   }
@@ -58,15 +58,19 @@ chrome.runtime.onInstalled.addListener(() => {
       });
     }
     if (!result.settings) {
-      chrome.storage.local.set({
-        settings: {
-          theme: 'dark',
-          showFloatingButton: true,
-          dragDropEnabled: true,
-          autoSync: true,
-          syncInterval: 300000 // 5 minutes
-        }
-      });
+      const defaults = (typeof CapsuleStorage !== 'undefined' && CapsuleStorage.DEFAULT_SETTINGS)
+        ? { ...CapsuleStorage.DEFAULT_SETTINGS }
+        : {
+            theme: 'dark',
+            showFloatingButton: true,
+            dragDropEnabled: true,
+            autoSync: true,
+            syncInterval: 300000,
+            autoCaptureFiles: false,
+            resourceCopyMode: 'ask',
+            suggestInNewChat: true
+          };
+      chrome.storage.local.set({ settings: defaults });
     }
   });
 });

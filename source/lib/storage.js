@@ -410,8 +410,29 @@ const CapsuleStorage = {
     }
   },
 
+  DEFAULT_SETTINGS: {
+    theme: 'dark',
+    showFloatingButton: true,
+    dragDropEnabled: true,
+    autoSync: true,
+    syncInterval: 300000,
+    autoCaptureFiles: false,
+    resourceCopyMode: 'ask',
+    suggestInNewChat: true
+  },
+
   async getSettings() {
-    return new Promise(r => chrome.storage.local.get('settings', (res) => r(res.settings || { theme:'dark', showFloatingButton:true, dragDropEnabled:true, autoSync:true, syncInterval:300000 })));
+    return new Promise((r) => chrome.storage.local.get('settings', (res) => {
+      const stored = (res && res.settings && typeof res.settings === 'object') ? res.settings : {};
+      r({ ...this.DEFAULT_SETTINGS, ...stored });
+    }));
+  },
+
+  async updateSettings(patch) {
+    const current = await this.getSettings();
+    const merged = { ...current, ...(patch && typeof patch === 'object' ? patch : {}) };
+    await new Promise((r) => chrome.storage.local.set({ settings: merged }, r));
+    return merged;
   },
 
   /**
@@ -554,3 +575,4 @@ const CapsuleStorage = {
 };
 
 if (typeof window !== 'undefined') window.CapsuleStorage = CapsuleStorage;
+if (typeof self !== 'undefined') self.CapsuleStorage = CapsuleStorage;

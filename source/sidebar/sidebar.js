@@ -1199,9 +1199,8 @@ console.warn = function(...args) {
   // =============================================
   // =============================================
   async function loadSettings() {
-    const result = await chrome.storage.local.get(['settings', 'apiBaseUrl', 'supabaseUrl', 'supabaseKey', 'googleClientId', 'user']);
- 
-    const settings = result.settings || {};
+    const result = await chrome.storage.local.get(['apiBaseUrl', 'supabaseUrl', 'supabaseKey', 'googleClientId', 'user']);
+    const settings = Storage?.getSettings ? await Storage.getSettings() : ((await chrome.storage.local.get('settings')).settings || {});
     $('#toggleFloatingBtn').classList.toggle('on', settings.showFloatingButton !== false);
     $('#toggleDragDrop').classList.toggle('on', settings.dragDropEnabled !== false);
     $('#toggleAutoSync').classList.toggle('on', settings.autoSync !== false);
@@ -1275,10 +1274,14 @@ console.warn = function(...args) {
     toggle.addEventListener('click', async () => {
       const key = toggle.dataset.key;
       const isOn = toggle.classList.toggle('on');
-      const result = await chrome.storage.local.get('settings');
-      const settings = result.settings || {};
-      settings[key] = isOn;
-      await chrome.storage.local.set({ settings });
+      if (Storage?.updateSettings) {
+        await Storage.updateSettings({ [key]: isOn });
+      } else {
+        const result = await chrome.storage.local.get('settings');
+        const settings = result.settings || {};
+        settings[key] = isOn;
+        await chrome.storage.local.set({ settings });
+      }
       showToast(`${key.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase())} ${isOn ? 'enabled' : 'disabled'}`, 'info');
     });
   });
