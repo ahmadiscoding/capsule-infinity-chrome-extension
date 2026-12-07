@@ -1235,6 +1235,7 @@ console.warn = function(...args) {
     $('#toggleDragDrop').classList.toggle('on', settings.dragDropEnabled !== false);
     $('#toggleAutoSync').classList.toggle('on', settings.autoSync !== false);
     $('#toggleAutoCaptureFiles')?.classList.toggle('on', settings.autoCaptureFiles === true);
+    $('#toggleSuggestInNewChat')?.classList.toggle('on', settings.suggestInNewChat !== false);
     const copyModeSel = $('#selectResourceCopyMode');
     if (copyModeSel) copyModeSel.value = settings.resourceCopyMode || 'ask';
     $('#settingApiUrl').value = result.apiBaseUrl || '';

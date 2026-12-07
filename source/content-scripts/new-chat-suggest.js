@@ -543,6 +543,135 @@
     return true;
   }
 
+  let suggestEnabled = false;
+  let evalSeq = 0;
+
+  async function recordSuggestState(capsuleId, stateVal) {
+    if (!capsuleId || !chrome?.storage?.local) return;
+    try {
+      const res = await chrome.storage.local.get('ciSuggestState');
+      const map = (res?.ciSuggestState && typeof res.ciSuggestState === 'object') ? { ...res.ciSuggestState } : {};
+      map[capsuleId] = { state: stateVal, at: Date.now() };
+      const entries = Object.entries(map);
+      if (entries.length > SUGGEST_LIMITS.STATE_MAX_ENTRIES) {
+        entries.sort((a, b) => ((a[1]?.at || 0) - (b[1]?.at || 0)));
+        while (entries.length > SUGGEST_LIMITS.STATE_MAX_ENTRIES) {
+          const [oldestKey] = entries.shift();
+          delete map[oldestKey];
+        }
+      }
+      await chrome.storage.local.set({ ciSuggestState: map });
+    } catch (_) {}
+  }
+
+  function queryResourceHas(hashes) {
+    return new Promise((resolve) => {
+      if (!Array.isArray(hashes) || hashes.length === 0) { resolve([]); return; }
+      try {
+        chrome.runtime.sendMessage({ type: 'RESOURCE_HAS', hashes }, (resp) => {
+          if (chrome.runtime.lastError) resolve([]);
+          else resolve(Array.isArray(resp?.existing) ? resp.existing : []);
+        });
+      } catch (_) {
+        resolve([]);
+      }
+    });
+  }
+
+  async function evaluateNewChat() {
+    const seq = ++evalSeq;
+    if (!suggestEnabled) return;
+    if (shownForCurrentLoad) return;
+    if (!isNewChatUrl(location.href)) return;
+
+    const composer = await waitForComposer(SUGGEST_LIMITS.COMPOSER_WAIT_MS);
+    if (seq !== evalSeq || !suggestEnabled) return;
+    if (!composer) return;
+    if (!isNewChat(composer)) return;
+
+    // Read capsule list ONLY after confirming this is an empty new chat
+    let capsules = [];
+    let stateMap = {};
+    try {
+      const stored = await chrome.storage.local.get(['capsules', 'ciSuggestState']);
+      capsules = Array.isArray(stored?.capsules) ? stored.capsules : [];
+      stateMap = (stored?.ciSuggestState && typeof stored.ciSuggestState === 'object') ? stored.ciSuggestState : {};
+    } catch (_) {
+      return;
+    }
+    if (seq !== evalSeq || !suggestEnabled || !isNewChat(composer)) return;
+
+    const suggestion = pickSuggestion({
+      capsules,
+      state: stateMap,
+      now: Date.now(),
+      currentUrl: location.href,
+      limits: SUGGEST_LIMITS
+    });
+    if (!suggestion) return;
+
+    const fullCap = capsules.find((c) => c && c.id === suggestion.id);
+    const hashes = Array.from(new Set([
+      ...(Array.isArray(fullCap?.resourceIds) ? fullCap.resourceIds : []),
+      ...(Array.isArray(fullCap?.resourcesDetected) ? fullCap.resourcesDetected.map((r) => r?.hash) : [])
+    ].filter(Boolean)));
+
+    const existing = await queryResourceHas(hashes);
+    if (seq !== evalSeq || !suggestEnabled || shownForCurrentLoad || !isNewChat(composer)) return;
+
+    renderChip({
+      suggestion,
+      filesOnDevice: existing.length,
+      composer,
+      onUsed: (id) => recordSuggestState(id, 'used'),
+      onDismissed: (id) => recordSuggestState(id, 'dismissed'),
+      onTurnOff: async () => {
+        if (typeof CapsuleStorage !== 'undefined' && CapsuleStorage.updateSettings) {
+          await CapsuleStorage.updateSettings({ suggestInNewChat: false });
+        } else {
+          const s = (await chrome.storage.local.get('settings'))?.settings || {};
+          await chrome.storage.local.set({ settings: { ...s, suggestInNewChat: false } });
+        }
+      }
+    });
+  }
+
+  function applySuggestSetting(val) {
+    const nextEnabled = val !== false;
+    if (nextEnabled === suggestEnabled) return;
+    suggestEnabled = nextEnabled;
+    if (suggestEnabled) {
+      startSpaWatcher(() => { evaluateNewChat(); });
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => { evaluateNewChat(); }, { once: true });
+      } else {
+        evaluateNewChat();
+      }
+    } else {
+      evalSeq++;
+      stopSpaWatcher();
+      hideChip();
+    }
+  }
+
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    if (typeof CapsuleStorage !== 'undefined' && CapsuleStorage.getSettings) {
+      CapsuleStorage.getSettings()
+        .then((s) => applySuggestSetting(s?.suggestInNewChat !== false))
+        .catch(() => applySuggestSetting(true));
+    } else {
+      chrome.storage.local.get('settings', (res) => {
+        applySuggestSetting(res?.settings?.suggestInNewChat !== false);
+      });
+    }
+
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes.settings) {
+        applySuggestSetting(changes.settings.newValue?.suggestInNewChat !== false);
+      }
+    });
+  }
+
   window.__capsuleNewChatSuggest = {
     SUGGEST_LIMITS,
     isNewChat,
@@ -551,6 +680,7 @@
     hideChip,
     startSpaWatcher,
     stopSpaWatcher,
+    evaluateNewChat,
     hasShownForCurrentLoad: () => shownForCurrentLoad
   };
 })();
