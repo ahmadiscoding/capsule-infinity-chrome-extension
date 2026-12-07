@@ -831,8 +831,9 @@
 
       const msgs = [];
       const allAttachments = [];
-      const MAX_INLINE_FILE_CHARS = 6000;
-      const MAX_INLINE_TOTAL_CHARS = 15000;
+      // File content travels through the local resource layer; the chat summary only needs awareness of the file.
+      const MAX_INLINE_FILE_CHARS = 1500;
+      const MAX_INLINE_TOTAL_CHARS = 4000;
       let inlineCharsUsed = 0;
       const formatInlinedDoc = (docName, rawDocText) => {
         const trimmed = (typeof rawDocText === 'string') ? rawDocText.trim() : '';
