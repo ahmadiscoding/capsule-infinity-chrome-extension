@@ -642,7 +642,8 @@ console.warn = function(...args) {
         e.stopPropagation();
         const capsule = state.capsules.find(c => c.id === btn.dataset.id);
         if (capsule?.content) {
-          await Utils?.copyToClipboard(Utils.formatWithSystemContext(capsule.content));
+          const copyText = Utils?.formatCapsuleForClipboard ? Utils.formatCapsuleForClipboard(capsule) : Utils.formatWithSystemContext(capsule.content);
+          await Utils?.copyToClipboard(copyText);
           if (typeof ciLog === 'function') {
             ciLog('inject', {
               path: 'sidebar-copy',
@@ -651,7 +652,7 @@ console.warn = function(...args) {
               packLen: (capsule.resourcePack || '').length,
               idsCount: (capsule.resourceIds || []).length,
               detectedCount: (capsule.resourcesDetected || []).length,
-              composeUsed: false,
+              composeUsed: typeof CapsuleResourceTools !== 'undefined',
               bannerShown: false,
               reason: 'clipboard-copy-no-banner'
             });
@@ -712,7 +713,8 @@ console.warn = function(...args) {
         const id = e.dataTransfer.getData('text/plain');
         const capsule = capsules.find(c => c.id === id);
         if (capsule?.content) {
-          Utils?.copyToClipboard(Utils.formatWithSystemContext(capsule.content));
+          const copyText = Utils?.formatCapsuleForClipboard ? Utils.formatCapsuleForClipboard(capsule) : Utils.formatWithSystemContext(capsule.content);
+          Utils?.copyToClipboard(copyText);
           if (typeof ciLog === 'function') {
             ciLog('inject', {
               path: 'sidebar-drop-copy',
@@ -721,7 +723,7 @@ console.warn = function(...args) {
               packLen: (capsule.resourcePack || '').length,
               idsCount: (capsule.resourceIds || []).length,
               detectedCount: (capsule.resourcesDetected || []).length,
-              composeUsed: false,
+              composeUsed: typeof CapsuleResourceTools !== 'undefined',
               bannerShown: false,
               reason: 'clipboard-copy-no-banner'
             });
@@ -817,7 +819,8 @@ console.warn = function(...args) {
   $('#detailCopy').addEventListener('click', async () => {
     const capsule = state.capsules.find(c => c.id === state.currentCapsuleId);
     if (capsule?.content) {
-      await Utils?.copyToClipboard(Utils.formatWithSystemContext(capsule.content));
+      const copyText = Utils?.formatCapsuleForClipboard ? Utils.formatCapsuleForClipboard(capsule) : Utils.formatWithSystemContext(capsule.content);
+      await Utils?.copyToClipboard(copyText);
       if (typeof ciLog === 'function') {
         ciLog('inject', {
           path: 'sidebar-detail-copy',
@@ -826,7 +829,7 @@ console.warn = function(...args) {
           packLen: (capsule.resourcePack || '').length,
           idsCount: (capsule.resourceIds || []).length,
           detectedCount: (capsule.resourcesDetected || []).length,
-          composeUsed: false,
+          composeUsed: typeof CapsuleResourceTools !== 'undefined',
           bannerShown: false,
           reason: 'clipboard-copy-no-banner'
         });

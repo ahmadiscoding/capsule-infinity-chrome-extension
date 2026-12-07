@@ -46,6 +46,19 @@ const CapsuleUtils = {
     if (content.includes('[CAPSULE INFINITY SYSTEM CONTEXT]')) return content;
     return header + content;
   },
+  formatCapsuleForClipboard(c) {
+    if (!c) return '';
+    const body = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.composeInjectionText)
+      ? CapsuleResourceTools.composeInjectionText({
+          content: c.content || '',
+          includeSummary: c.includeSummary,
+          resourcePack: c.resourcePack,
+          resourceDigest: c.resourceSummary?.text,
+          resourcesDetected: c.resourcesDetected
+        })
+      : (c.content || '');
+    return this.formatWithSystemContext(body);
+  },
   formatForInjection(c) {
     let f=`--- Capsule: ${c.title} ---\nSource: ${this.getPlatformInfo(c.platform).name}`;
     if (c.sourceUrl) f+=` | ${c.sourceUrl}`;

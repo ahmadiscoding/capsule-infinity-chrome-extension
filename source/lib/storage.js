@@ -174,6 +174,8 @@ const CapsuleStorage = {
         if (error) throw error;
         if (data && data.length > 0) {
           const row = data[0];
+          const prevLocal = (await chrome.storage.local.get('capsules'))?.capsules || [];
+          const local = prevLocal.find(c => c.id === row.id);
           let parsed = {};
           try {
             parsed = JSON.parse(row.content);
@@ -186,10 +188,10 @@ const CapsuleStorage = {
             content: parsed.content || '',
             rawTranscript: parsed.rawTranscript || parsed.rawContent || '',
             attachments: parsed.attachments || [],
-            resourcesDetected: parsed.resourcesDetected || [],
-            includeSummary: !!parsed.includeSummary,
-            linkFiles: !!parsed.linkFiles,
-            resourceIds: parsed.resourceIds || [],
+            resourcesDetected: (parsed.resourcesDetected && parsed.resourcesDetected.length > 0) ? parsed.resourcesDetected : (local?.resourcesDetected || []),
+            includeSummary: !!(parsed.includeSummary ?? local?.includeSummary),
+            linkFiles: !!(parsed.linkFiles ?? local?.linkFiles),
+            resourceIds: (parsed.resourceIds && parsed.resourceIds.length > 0) ? parsed.resourceIds : (local?.resourceIds || []),
             platform: parsed.platform || 'unknown',
             sourceUrl: parsed.sourceUrl || '',
             folderId: parsed.folderId || 'default',
@@ -205,7 +207,11 @@ const CapsuleStorage = {
               updatedAt: parsed.updatedAt || new Date(row.created_at).getTime(),
               version: parsed.version || 1,
               versionHistory: parsed.versionHistory || []
-            }
+            },
+            ...(local?.resourcePack ? { resourcePack: local.resourcePack } : {}),
+            ...(local?.resourceQuery ? { resourceQuery: local.resourceQuery } : {}),
+            ...(local?.rawTranscript ? { rawTranscript: local.rawTranscript } : {}),
+            ...(local?.rawContent ? { rawContent: local.rawContent } : {})
           };
         }
       } catch (e) {

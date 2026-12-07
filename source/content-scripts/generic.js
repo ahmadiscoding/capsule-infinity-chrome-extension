@@ -377,6 +377,9 @@
       await CapsuleAPI.configure();
       capsule = await CapsuleAPI.request('GET', `/api/capsules/${id}`);
     } catch {
+      capsule = null;
+    }
+    if (!capsule) {
       capsule = await CapsuleStorage.getCapsule(id);
     }
 
@@ -402,8 +405,10 @@
     if (!input) {
       // Fallback: copy
       await CapsuleUtils.copyToClipboard(text);
-      if (typeof ciLog === 'function') ciLog('inject', { path: sourcePath, capsuleId: String(capsule.id || id || '').slice(0, 8), includeSummary: !!capsule.includeSummary, packLen: (capsule.resourcePack || '').length, idsCount: (capsule.resourceIds || []).length, detectedCount: (capsule.resourcesDetected || []).length, composeUsed: canCompose, bannerShown: false, reason: 'no-input-fallback-copied' });
       showToast('Copied! Paste into chat.', 'success');
+      const hasRes = (capsule.resourceIds?.length > 0) || (capsule.resourcesDetected?.length > 0);
+      const fallbackBanner = hasRes ? await showResourceReminderBanner(capsule) : false;
+      if (typeof ciLog === 'function') ciLog('inject', { path: sourcePath, capsuleId: String(capsule.id || id || '').slice(0, 8), includeSummary: !!capsule.includeSummary, packLen: (capsule.resourcePack || '').length, idsCount: (capsule.resourceIds || []).length, detectedCount: (capsule.resourcesDetected || []).length, composeUsed: canCompose, bannerShown: fallbackBanner, reason: 'no-input-fallback-copied' });
       return;
     }
 
@@ -603,13 +608,14 @@
     });
 
     input.addEventListener('drop', async (e) => {
-      const id = e.dataTransfer.getData('text/capsule-id') || e.dataTransfer.getData('text/plain');
-      if (id && id.startsWith('cap_')) {
+      const capId = e.dataTransfer.getData('text/capsule-id');
+      const plainId = e.dataTransfer.getData('text/plain');
+      const rawId = (capId || plainId || '').trim();
+      const looksLikeCapsuleId = !!(capId || /^(cap_|c_|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(rawId));
+      if (looksLikeCapsuleId && rawId) {
         e.preventDefault();
         input.classList.remove('ci-drag-over');
-        await injectCapsuleById(id, 'drag-drop');
-      } else if (id) {
-        if (typeof ciLog === 'function') ciLog('inject', { path: 'drag-drop', capsuleId: String(id).slice(0, 8), includeSummary: false, packLen: 0, idsCount: 0, detectedCount: 0, composeUsed: false, bannerShown: false, reason: 'id-prefix-mismatch' });
+        await injectCapsuleById(rawId, 'drag-drop');
       }
     });
   }
@@ -2882,7 +2888,8 @@
     copyBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       try {
-        await navigator.clipboard.writeText(CapsuleUtils.formatWithSystemContext(capsule.content));
+        const copyText = CapsuleUtils.formatCapsuleForClipboard ? CapsuleUtils.formatCapsuleForClipboard(capsule) : CapsuleUtils.formatWithSystemContext(capsule.content);
+        await navigator.clipboard.writeText(copyText);
         if (typeof ciLog === 'function') {
           ciLog('inject', {
             path: 'hud-copy',
@@ -2891,7 +2898,7 @@
             packLen: (capsule.resourcePack || '').length,
             idsCount: (capsule.resourceIds || []).length,
             detectedCount: (capsule.resourcesDetected || []).length,
-            composeUsed: false,
+            composeUsed: typeof CapsuleResourceTools !== 'undefined',
             bannerShown: false,
             reason: 'clipboard-copy-no-banner'
           });

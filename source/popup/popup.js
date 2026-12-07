@@ -321,7 +321,8 @@ console.warn = function(...args) {
         const id = btn.dataset.id;
         const capsule = capsules.find(c => c.id === id);
         if (capsule?.content && Utils?.copyToClipboard) {
-          await Utils.copyToClipboard(Utils.formatWithSystemContext(capsule.content));
+          const copyText = Utils.formatCapsuleForClipboard ? Utils.formatCapsuleForClipboard(capsule) : Utils.formatWithSystemContext(capsule.content);
+          await Utils.copyToClipboard(copyText);
           if (typeof ciLog === 'function') {
             ciLog('inject', {
               path: 'popup-copy',
@@ -330,7 +331,7 @@ console.warn = function(...args) {
               packLen: (capsule.resourcePack || '').length,
               idsCount: (capsule.resourceIds || []).length,
               detectedCount: (capsule.resourcesDetected || []).length,
-              composeUsed: false,
+              composeUsed: typeof CapsuleResourceTools !== 'undefined',
               bannerShown: false,
               reason: 'clipboard-copy-no-banner'
             });
