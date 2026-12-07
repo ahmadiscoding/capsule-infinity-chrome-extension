@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Capsule Resource Inspector (Dev Only)</title>
+  <!-- DEV ONLY: source/dev/ must be removed before building a store release. -->
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; padding: 20px; margin: 0; font-size: 13px; }
+    h1 { font-size: 18px; margin: 0 0 6px; }
+    h2 { font-size: 14px; margin: 20px 0 8px; color: #a5b4fc; }
+    .bar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+    button { background: #4f46e5; color: #fff; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }
+    button.sec { background: #334155; }
+    button:hover { opacity: 0.9; }
+    .note { color: #94a3b8; font-size: 12px; }
+    .status { color: #34d399; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-family: ui-monospace, monospace; font-size: 12px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #1e293b; }
+    th { color: #94a3b8; background: #1e293b; font-weight: 600; }
+    tr:hover td { background: rgba(255,255,255,0.03); }
+    .empty { color: #64748b; font-style: italic; padding: 8px 0; }
+  </style>
+</head>
+<body>
+  <h1>Capsule Resource Inspector (Read-Only Dev Tool)</h1>
+  <div class="bar">
+    <button id="btnRefresh" type="button">Refresh</button>
+    <button id="btnCopyJson" type="button" class="sec">Copy diagnostics JSON</button>
+    <span id="status" class="status"></span>
+  </div>
+  <div class="note">Dev-only metadata summary. Never displays file contents or capsule text. Remove <code>source/dev/</code> before release.</div>
+
+  <h2>Vault Resources</h2>
+  <div id="secResources"></div>
+
+  <h2>Vault Links</h2>
+  <div id="secLinks"></div>
+
+  <h2>Captured Files by URL (ciCapturedByUrl)</h2>
+  <div id="secCaptured"></div>
+
+  <h2>Capsules Resource Fields</h2>
+  <div id="secCapsules"></div>
+
+  <script src="../lib/vault.js"></script>
+  <script src="resource-inspector.js"></script>
+</body>
+</html>
