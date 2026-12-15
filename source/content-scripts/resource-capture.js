@@ -6,6 +6,15 @@
 (function () {
   'use strict';
 
+  function shouldAcceptCaptureEvent(e) {
+    return Boolean(e && e.isTrusted !== false);
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { shouldAcceptCaptureEvent };
+    return;
+  }
+
   if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
 
   let enabled = false;
@@ -135,6 +144,10 @@
   function onFileChange(e) {
     try {
       if (!enabled) return;
+      if (!shouldAcceptCaptureEvent(e)) {
+        diagLog('auto-capture', { eventType: 'change', size: 0, accepted: false, reason: 'synthetic-event' });
+        return;
+      }
       const t = e.target;
       if (t && t.tagName === 'INPUT' && t.type === 'file' && t.id !== 'ci-res-file-input' && t.files?.length) {
         scheduleCapture(t.files, 'change');
@@ -145,6 +158,10 @@
   function onFileDrop(e) {
     try {
       if (!enabled) return;
+      if (!shouldAcceptCaptureEvent(e)) {
+        diagLog('auto-capture', { eventType: 'drop', size: 0, accepted: false, reason: 'synthetic-event' });
+        return;
+      }
       if (e.dataTransfer?.files?.length) scheduleCapture(e.dataTransfer.files, 'drop');
     } catch (_) {}
   }
@@ -152,6 +169,10 @@
   function onFilePaste(e) {
     try {
       if (!enabled) return;
+      if (!shouldAcceptCaptureEvent(e)) {
+        diagLog('auto-capture', { eventType: 'paste', size: 0, accepted: false, reason: 'synthetic-event' });
+        return;
+      }
       if (e.clipboardData?.files?.length) scheduleCapture(e.clipboardData.files, 'paste');
     } catch (_) {}
   }

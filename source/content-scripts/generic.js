@@ -722,6 +722,173 @@
     return new File(parts, start.name || fallbackName || 'file', { type: start.mime || 'text/plain' });
   }
 
+  function getComposerFormOrAncestor(composer) {
+    if (!composer) return null;
+    const form = typeof composer.closest === 'function' ? composer.closest('form') : null;
+    if (form) return form;
+    let cur = composer;
+    for (let i = 0; i < 6; i++) {
+      if (!cur.parentElement || cur.parentElement === document.body || cur.parentElement === document.documentElement) break;
+      cur = cur.parentElement;
+    }
+    return cur;
+  }
+
+  function isFileNameVisibleInComposerArea(container, composer, fileName) {
+    const needle = String(fileName || '').trim().toLowerCase();
+    if (!container || !needle) return false;
+    const isExcluded = (el) => {
+      if (!el) return true;
+      if (composer && (el === composer || composer.contains(el))) return true;
+      if (typeof isExtensionElement === 'function' && isExtensionElement(el)) return true;
+      if (el.hasAttribute && el.hasAttribute('data-ci-suggest-host')) return true;
+      if (el.closest && el.closest('[data-ci-suggest-host]')) return true;
+      return false;
+    };
+
+    if (container !== composer && !isExcluded(container)) {
+      const cTitle = String(container.getAttribute?.('title') || '').toLowerCase();
+      const cAria = String(container.getAttribute?.('aria-label') || '').toLowerCase();
+      if (cTitle.includes(needle) || cAria.includes(needle)) return true;
+    }
+
+    const attrNodes = container.querySelectorAll ? container.querySelectorAll('[title], [aria-label]') : [];
+    for (const el of attrNodes) {
+      if (isExcluded(el)) continue;
+      const t = String(el.getAttribute('title') || '').toLowerCase();
+      const a = String(el.getAttribute('aria-label') || '').toLowerCase();
+      if (t.includes(needle) || a.includes(needle)) return true;
+    }
+
+    try {
+      const walker = document.createTreeWalker(
+        container,
+        NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+        {
+          acceptNode(node) {
+            if (node.nodeType === Node.ELEMENT_NODE) {
+              if (isExcluded(node)) return NodeFilter.FILTER_REJECT;
+              const tag = node.tagName;
+              if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') return NodeFilter.FILTER_REJECT;
+              if (tag === 'INPUT' && node.type === 'file') return NodeFilter.FILTER_REJECT;
+              return NodeFilter.FILTER_SKIP;
+            }
+            return NodeFilter.FILTER_ACCEPT;
+          }
+        }
+      );
+      let combinedText = '';
+      while (walker.nextNode()) {
+        combinedText += (walker.currentNode.nodeValue || '') + ' ';
+      }
+      if (combinedText.toLowerCase().includes(needle)) return true;
+      // Also check without artificial separator in case name + ext are adjacent text nodes
+      const walkerTight = document.createTreeWalker(
+        container,
+        NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+        {
+          acceptNode(node) {
+            if (node.nodeType === Node.ELEMENT_NODE) {
+              if (isExcluded(node)) return NodeFilter.FILTER_REJECT;
+              const tag = node.tagName;
+              if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') return NodeFilter.FILTER_REJECT;
+              if (tag === 'INPUT' && node.type === 'file') return NodeFilter.FILTER_REJECT;
+              return NodeFilter.FILTER_SKIP;
+            }
+            return NodeFilter.FILTER_ACCEPT;
+          }
+        }
+      );
+      let tightText = '';
+      while (walkerTight.nextNode()) {
+        tightText += walkerTight.currentNode.nodeValue || '';
+      }
+      if (tightText.toLowerCase().includes(needle)) return true;
+    } catch (_) {}
+
+    return false;
+  }
+
+  function doesAcceptMatchFile(rawAccept, file) {
+    const raw = String(rawAccept || '').trim();
+    if (!raw) return true;
+    const tokens = raw.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean);
+    if (tokens.length === 0 || tokens.includes('*/*') || tokens.includes('*')) return true;
+
+    const name = String(file?.name || '').trim();
+    const dotIdx = name.lastIndexOf('.');
+    const ext = dotIdx > 0 ? name.slice(dotIdx).toLowerCase() : '';
+    const mimes = new Set();
+    if (file?.type) mimes.add(String(file.type).toLowerCase());
+    if (ext === '.pdf') mimes.add('application/pdf');
+    else if (['.txt', '.md', '.markdown', '.mdx', '.csv', '.tsv', '.log'].includes(ext)) mimes.add('text/plain');
+    else if (ext === '.json' || ext === '.ipynb') mimes.add('application/json');
+    else if (ext === '.html' || ext === '.htm') mimes.add('text/html');
+    else if (ext === '.xml') mimes.add('application/xml');
+
+    for (const tok of tokens) {
+      if (tok.startsWith('.')) {
+        if (ext && tok === ext) return true;
+      } else if (tok.endsWith('/*')) {
+        const prefix = tok.slice(0, -1);
+        for (const m of mimes) {
+          if (m.startsWith(prefix)) return true;
+        }
+      } else if (mimes.has(tok)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function chooseBestFileInput(allInputs, files, composerContainer) {
+    let best = null;
+    let bestScore = -Infinity;
+    for (const inp of allInputs) {
+      if (!inp || inp.disabled || inp.id === 'ci-res-file-input') continue;
+      const acceptsAll = files.every((f) => doesAcceptMatchFile(inp.accept, f));
+      const inContainer = !!(composerContainer && composerContainer.contains(inp));
+      const score = (acceptsAll ? 100 : 0) + (inp.multiple ? 10 : 0) + (inContainer ? 1 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = inp;
+      }
+    }
+    return best;
+  }
+
+  async function waitForFilesVerified(files, fallbackComposer, fallbackContainer, timeoutMs = 3000) {
+    const checkNow = () => {
+      const liveComp = findDialogueBox() || fallbackComposer;
+      const liveCont = getComposerFormOrAncestor(liveComp) || fallbackContainer;
+      if (!liveCont) return false;
+      return files.every((f) => isFileNameVisibleInComposerArea(liveCont, liveComp, f.name));
+    };
+    if (checkNow()) return true;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 150));
+      if (checkNow()) return true;
+    }
+    return false;
+  }
+
+  function dispatchDragSequence(targetEl, dt) {
+    if (!targetEl) return;
+    for (const type of ['dragenter', 'dragover', 'drop']) {
+      let evt;
+      try {
+        evt = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt });
+      } catch (_) {
+        evt = new Event(type, { bubbles: true, cancelable: true });
+      }
+      if (!evt.dataTransfer) {
+        try { Object.defineProperty(evt, 'dataTransfer', { value: dt }); } catch (_) {}
+      }
+      targetEl.dispatchEvent(evt);
+    }
+  }
+
   async function attemptAttachFiles(fileSpecs) {
     const MAX_ATTACH_FILES = 3;
     const MAX_ATTACH_BYTES = 25 * 1024 * 1024;
@@ -734,42 +901,123 @@
         if (f && f.size <= MAX_ATTACH_BYTES) fetched.push(f);
       } catch (_) {}
     }
-    if (fetched.length === 0) {
-      return { attemptedCount: 0, manualCount: specs.length, method: 'none', inputFound: false };
+
+    const initComposer = findDialogueBox();
+    const initContainer = getComposerFormOrAncestor(initComposer);
+    const allPageInputs = Array.from(document.querySelectorAll('input[type="file"]'))
+      .filter((inp) => inp.id !== 'ci-res-file-input');
+    const inputsMeta = allPageInputs.map((inp) => ({
+      accept: String(inp.accept || '').slice(0, 80),
+      multiple: !!inp.multiple,
+      disabled: !!inp.disabled,
+      inForm: !!(initContainer && initContainer.contains(inp))
+    }));
+    if (typeof ciLog === 'function') {
+      ciLog('reattach-inputs', { inputCount: allPageInputs.length, inputs: inputsMeta });
     }
 
-    const fileInput = document.querySelector('input[type="file"]');
-    const dt = new DataTransfer();
-    let method = 'none';
-    let attachedFiles = [];
-    let manualCount = 0;
+    if (fetched.length === 0) {
+      if (typeof ciLog === 'function') {
+        ciLog('reattach', { host: location.hostname, method: 'none', verified: false, inputCount: allPageInputs.length });
+      }
+      return { verified: false, attemptedCount: 0, manualCount: specs.length, method: 'none', inputCount: allPageInputs.length, inputFound: allPageInputs.length > 0 };
+    }
 
-    if (fileInput) {
-      const allowMulti = !!fileInput.multiple;
-      attachedFiles = allowMulti ? fetched : fetched.slice(0, 1);
-      manualCount = fetched.length - attachedFiles.length;
-      for (const f of attachedFiles) dt.items.add(f);
-      fileInput.files = dt.files;
-      fileInput.dispatchEvent(new Event('input', { bubbles: true }));
-      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-      method = 'input';
-    } else {
-      const composer = findDialogueBox();
-      if (composer) {
-        attachedFiles = fetched;
-        for (const f of attachedFiles) dt.items.add(f);
-        composer.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
-        method = 'drop';
-      } else {
-        manualCount = fetched.length;
+    const bestInput = chooseBestFileInput(allPageInputs, fetched, initContainer);
+
+    // Pre-check: if every target file name is already visible in the composer's form/container, treat as already attached
+    if (initContainer && fetched.every((f) => isFileNameVisibleInComposerArea(initContainer, initComposer, f.name))) {
+      const totalSize = fetched.reduce((s, f) => s + (f.size || 0), 0);
+      const logPayload = { host: location.hostname, method: 'already-attached', verified: true, inputCount: allPageInputs.length, size: totalSize, inputFound: !!bestInput };
+      console.log('[CI-REATTACH]', logPayload);
+      if (typeof ciLog === 'function') ciLog('reattach', { method: 'already-attached', verified: true, inputCount: allPageInputs.length });
+      return { verified: true, attemptedCount: fetched.length, manualCount: 0, method: 'already-attached', inputCount: allPageInputs.length, inputFound: !!bestInput };
+    }
+
+    let finalMethod = 'none';
+    let verified = false;
+    let attachedFiles = [];
+    let manualCount = fetched.length;
+
+    // Method 1: best input[type=file] + bubbling input & change
+    if (bestInput) {
+      const allowMulti = !!bestInput.multiple;
+      const batch = allowMulti ? fetched : fetched.slice(0, 1);
+      try {
+        const dt1 = new DataTransfer();
+        for (const f of batch) dt1.items.add(f);
+        bestInput.files = dt1.files;
+        bestInput.dispatchEvent(new Event('input', { bubbles: true }));
+        bestInput.dispatchEvent(new Event('change', { bubbles: true }));
+        finalMethod = 'input';
+        attachedFiles = batch;
+        manualCount = fetched.length - batch.length;
+        verified = await waitForFilesVerified(batch, initComposer, initContainer, 3000);
+        if (typeof ciLog === 'function') ciLog('reattach-try', { method: 'input', verified, inputCount: allPageInputs.length });
+      } catch (_) {}
+    }
+
+    // Method 2: synthetic paste ClipboardEvent carrying files on the composer
+    if (!verified) {
+      const comp2 = findDialogueBox() || initComposer;
+      if (comp2) {
+        try {
+          const dt2 = new DataTransfer();
+          for (const f of fetched) dt2.items.add(f);
+          try { comp2.focus(); } catch (_) {}
+          let pasteEvt;
+          try {
+            pasteEvt = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt2 });
+          } catch (_) {
+            pasteEvt = new Event('paste', { bubbles: true, cancelable: true });
+          }
+          if (!pasteEvt.clipboardData || !pasteEvt.clipboardData.files || pasteEvt.clipboardData.files.length === 0) {
+            try { Object.defineProperty(pasteEvt, 'clipboardData', { value: dt2 }); } catch (_) {}
+          }
+          comp2.dispatchEvent(pasteEvt);
+          finalMethod = 'paste';
+          attachedFiles = fetched;
+          manualCount = 0;
+          verified = await waitForFilesVerified(fetched, comp2, getComposerFormOrAncestor(comp2) || initContainer, 3000);
+          if (typeof ciLog === 'function') ciLog('reattach-try', { method: 'paste', verified, inputCount: allPageInputs.length });
+        } catch (_) {}
+      }
+    }
+
+    // Method 3: dragenter, dragover, drop sequence on composer and nearest form/ancestor
+    if (!verified) {
+      const comp3 = findDialogueBox() || initComposer;
+      const cont3 = getComposerFormOrAncestor(comp3) || initContainer;
+      if (comp3 || cont3) {
+        try {
+          const dt3 = new DataTransfer();
+          for (const f of fetched) dt3.items.add(f);
+          finalMethod = 'drop';
+          attachedFiles = fetched;
+          manualCount = 0;
+          if (comp3) {
+            dispatchDragSequence(comp3, dt3);
+            const waitFirst = (cont3 && cont3 !== comp3) ? 1500 : 3000;
+            verified = await waitForFilesVerified(fetched, comp3, cont3, waitFirst);
+          }
+          if (!verified && cont3 && cont3 !== comp3) {
+            const dt3b = new DataTransfer();
+            for (const f of fetched) dt3b.items.add(f);
+            dispatchDragSequence(cont3, dt3b);
+            verified = await waitForFilesVerified(fetched, comp3, cont3, 1500);
+          }
+          if (typeof ciLog === 'function') ciLog('reattach-try', { method: 'drop', verified, inputCount: allPageInputs.length });
+        } catch (_) {}
       }
     }
 
     const totalSize = attachedFiles.reduce((s, f) => s + (f.size || 0), 0);
-    const logPayload = { host: location.hostname, method, size: totalSize, count: attachedFiles.length, inputFound: !!fileInput };
+    const logPayload = { host: location.hostname, method: finalMethod, verified, size: totalSize, count: attachedFiles.length, inputFound: !!bestInput, inputCount: allPageInputs.length };
     console.log('[CI-REATTACH]', logPayload);
-    if (typeof ciLog === 'function') ciLog('reattach', logPayload);
-    return { attemptedCount: attachedFiles.length, manualCount, method, inputFound: !!fileInput };
+    if (typeof ciLog === 'function') {
+      ciLog('reattach', { method: finalMethod, verified, inputCount: allPageInputs.length });
+    }
+    return { verified, attemptedCount: attachedFiles.length, manualCount, method: finalMethod, inputCount: allPageInputs.length, inputFound: !!bestInput };
   }
 
   async function showResourceReminderBanner(capsule) {
@@ -870,18 +1118,25 @@
       banner.querySelectorAll('.ci-res-try-attach').forEach((btn) => {
         btn.addEventListener('click', async (e) => {
           e.stopPropagation();
-          resetOfferTimer();
+          if (offerHideTimer) {
+            clearTimeout(offerHideTimer);
+            offerHideTimer = null;
+          }
+          const origLabel = btn.textContent;
+          btn.disabled = true;
           try {
             const res = await attemptAttachFiles([{ hash: btn.dataset.hash, name: btn.dataset.name }]);
-            if (res.verified) {
+            if (res && res.verified === true) {
               showToast(`Attached ${btn.dataset.name}.`, 'success');
-            } else if (res.attemptedCount > 0 && res.verified === undefined) {
-              showToast(`Tried to attach ${btn.dataset.name}. If you do not see it in the chat, use Download and attach it manually.`, 'info');
             } else {
               showToast('Could not attach automatically. Use Download and attach it yourself.', 'info');
             }
-          } catch (err) {
-            showToast(err?.message || 'Could not attach automatically. Use Download and attach it yourself.', 'error');
+          } catch (_) {
+            showToast('Could not attach automatically. Use Download and attach it yourself.', 'info');
+          } finally {
+            btn.disabled = false;
+            btn.textContent = origLabel;
+            if (banner.isConnected) resetOfferTimer();
           }
         });
       });

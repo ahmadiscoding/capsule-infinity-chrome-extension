@@ -309,6 +309,15 @@ async function runTest(name, fn) {
     assert.strictEqual(cleaned[1].name, 'notes_no_ext');
   });
 
+  await runTest('resource-capture echo guard ignores untrusted synthetic events', () => {
+    const RC = require('../content-scripts/resource-capture.js');
+    assert.strictEqual(typeof RC.shouldAcceptCaptureEvent, 'function');
+    assert.strictEqual(RC.shouldAcceptCaptureEvent({ isTrusted: false }), false);
+    assert.strictEqual(RC.shouldAcceptCaptureEvent({ isTrusted: true }), true);
+    assert.strictEqual(RC.shouldAcceptCaptureEvent(null), false);
+    assert.strictEqual(RC.shouldAcceptCaptureEvent(undefined), false);
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 })();
