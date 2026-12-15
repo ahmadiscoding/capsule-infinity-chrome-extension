@@ -502,13 +502,28 @@ const CapsuleResourceTools = {
     return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
   },
 
+  formatImagesSection(images = []) {
+    if (!Array.isArray(images) || images.length === 0) return '';
+    const lines = images.map((img) => {
+      const name = img?.name || 'image';
+      const cleanNote = this.normalizeResourceNote(img?.note || '');
+      return `- ${name}${cleanNote ? `: "${cleanNote}"` : ''} (image file, not readable as text; attach it to share it)`;
+    });
+    return `## Images\n${lines.join('\n')}`;
+  },
+
   buildLayer1Pack({ files = [], query = '', tokenBudget = CAPSULE_LIMITS.LAYER1_TOKEN_BUDGET, maxChunksPerFile = 6 } = {}) {
     const GROUNDING = 'Use only the excerpts below. Cite as [file:ref]. If the answer is not in them, say so.';
     const normQuery = this.normalizeQuery(query);
     const skipped = [];
     const fileStates = [];
+    const imagesList = [];
 
     for (const file of files) {
+      if (file && (file.kind === 'image' || file.type === 'image')) {
+        imagesList.push({ name: file.name || 'image', note: this.normalizeResourceNote(file.note || '') });
+        continue;
+      }
       const hasChunks = Array.isArray(file?.chunks) && file.chunks.length > 0;
       const hasPages = Array.isArray(file?.pages) && file.pages.length > 0;
       const hasText = typeof file?.text === 'string' && file.text.length > 0;
@@ -565,8 +580,8 @@ const CapsuleResourceTools = {
       fileStates.push({ name: file.name, outline, selected });
     }
 
-    const render = (includeOutline = true) => {
-      const parts = [GROUNDING];
+    const render = (includeOutline = true, maxImagesCount = imagesList.length) => {
+      const parts = fileStates.length > 0 ? [GROUNDING] : [];
       const includedChunks = [];
       for (const fsState of fileStates) {
         const sec = [`### ${fsState.name}`];
@@ -582,6 +597,9 @@ const CapsuleResourceTools = {
         }
         parts.push(sec.join('\n\n'));
       }
+      if (maxImagesCount > 0 && imagesList.length > 0) {
+        parts.push(this.formatImagesSection(imagesList.slice(0, maxImagesCount)));
+      }
       if (skipped.length > 0) {
         const unSec = ['## Files not readable', ...skipped.map((s) => `- ${s.file}: ${s.reason}`)];
         parts.push(unSec.join('\n'));
@@ -591,9 +609,17 @@ const CapsuleResourceTools = {
     };
 
     let truncated = false;
-    let current = render(true);
+    let maxImagesCount = imagesList.length;
+    let current = render(true, maxImagesCount);
 
-    // 1. Drop lowest-scoring chunks first until within tokenBudget
+    // 1. Truncate or drop Images section BEFORE dropping text excerpts
+    while (current.tokens > tokenBudget && maxImagesCount > 0) {
+      maxImagesCount--;
+      truncated = true;
+      current = render(true, maxImagesCount);
+    }
+
+    // 2. Drop lowest-scoring chunks until within tokenBudget
     while (current.tokens > tokenBudget) {
       let lowestFile = null;
       let lowestIdx = -1;
@@ -610,10 +636,10 @@ const CapsuleResourceTools = {
       if (!lowestFile || lowestIdx === -1) break;
       lowestFile.selected.splice(lowestIdx, 1);
       truncated = true;
-      current = render(true);
+      current = render(true, maxImagesCount);
     }
 
-    // 2. Shorten outlines if still over budget
+    // 3. Shorten outlines if still over budget
     while (current.tokens > tokenBudget) {
       let shortened = false;
       for (const fsState of fileStates) {
@@ -625,7 +651,7 @@ const CapsuleResourceTools = {
         }
       }
       if (!shortened) break;
-      current = render(true);
+      current = render(true, maxImagesCount);
     }
 
     // 3. Hard character cap guarantee if even minimum headers exceed tokenBudget
@@ -645,17 +671,30 @@ const CapsuleResourceTools = {
     };
   },
 
-  composeInjectionText({ content = '', includeSummary = false, resourcePack = '', resourceDigest = '', resourcesDetected = [] } = {}) {
+  composeInjectionText({ content = '', includeSummary = false, resourcePack = '', resourceDigest = '', resourcesDetected = [], imageNotes = {} } = {}) {
     const base = content || '';
-    if (!includeSummary) return base;
+    const cleanedDetected = this.cleanAttachmentList(Array.isArray(resourcesDetected) ? resourcesDetected : []);
+    const images = cleanedDetected
+      .filter((r) => r && (r.type === 'image' || r.kind === 'image') && r.hash)
+      .map((r) => ({
+        name: r.name || 'image',
+        note: r.note || (imageNotes && imageNotes[r.hash]) || ''
+      }));
+
+    if (!includeSummary) {
+      if (images.length === 0) return base;
+      return `${base}\n\n---\n\n${this.formatImagesSection(images)}`;
+    }
 
     const body = (resourceDigest && String(resourceDigest).trim())
       || (resourcePack && String(resourcePack).trim())
       || 'Resource summary is not available on this device.';
 
-    const cleanedDetected = this.cleanAttachmentList(Array.isArray(resourcesDetected) ? resourcesDetected : []);
-    const unreadable = cleanedDetected.filter((r) => r && r.readable === false);
+    const unreadable = cleanedDetected.filter((r) => r && r.readable === false && r.type !== 'image' && r.kind !== 'image');
     let section = `\n\n---\n\n## RESOURCES\n\n${body}`;
+    if (images.length > 0 && !body.includes('## Images')) {
+      section += `\n\n${this.formatImagesSection(images)}`;
+    }
     if (unreadable.length > 0 && !body.includes('## Files not readable')) {
       section += `\n\nUnreadable files (contents not available):\n${unreadable.map((r) => `- ${r.name || 'unknown'}`).join('\n')}`;
     }

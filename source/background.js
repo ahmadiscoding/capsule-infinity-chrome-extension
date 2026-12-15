@@ -1033,6 +1033,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               } else {
                 files.push({ name: rec.name, type: 'pdf', hash: h, readable: false, reason: 'No extracted PDF text' });
               }
+            } else if (rec && (rec.kind === 'image' || rec.type === 'image')) {
+              files.push({
+                name: rec.name,
+                type: 'image',
+                kind: 'image',
+                hash: rec.hash,
+                note: rec.note || ''
+              });
             } else if (rec && rec.readable && rec.blob) {
               const text = await rec.blob.text();
               files.push({ name: rec.name, type: rec.type, hash: rec.hash, readable: true, text });
@@ -1127,10 +1135,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         try {
           const hashes = Array.isArray(message.hashes) ? message.hashes : [];
           const existing = [];
+          const notes = {};
           for (const h of hashes) {
-            if (h && await CapsuleVault.hasResource(h)) existing.push(h);
+            if (!h) continue;
+            const rec = await CapsuleVault.getResource(h).catch(() => null);
+            if (rec) {
+              existing.push(h);
+              if (rec.note) notes[h] = rec.note;
+            }
           }
-          sendResponse({ existing });
+          sendResponse({ existing, notes });
         } catch (err) {
           sendResponse({ existing: [], error: err?.message || 'RESOURCE_HAS_FAILED' });
         }

@@ -350,6 +350,60 @@ async function runTest(name, fn) {
     assert.strictEqual(normalized.length, 500);
   });
 
+  await runTest('buildLayer1Pack and composeInjectionText handle images, notes, budget priority, and Context-only mode', () => {
+    // 1) Pack with only images (with and without note)
+    const imgOnly = RT.buildLayer1Pack({
+      files: [
+        { name: 'screen1.png', type: 'image', kind: 'image', note: 'Login modal error' },
+        { name: 'screen2.jpg', type: 'image', kind: 'image', note: '' }
+      ],
+      tokenBudget: 2000
+    });
+    assert.ok(imgOnly.markdown.includes('## Images'));
+    assert.ok(imgOnly.markdown.includes('screen1.png: "Login modal error" (image file, not readable as text; attach it to share it)'));
+    assert.ok(imgOnly.markdown.includes('screen2.jpg (image file, not readable as text; attach it to share it)'));
+    assert.ok(!imgOnly.markdown.includes('Files not readable'));
+
+    // 2) Mixed + budget priority: Images section dropped before text excerpts
+    const bigText = Array.from({ length: 10 }, (_, i) => `Line ${i + 1}: core algorithm explanation alpha beta.`).join('\n');
+    const mixed = RT.buildLayer1Pack({
+      files: [
+        { name: 'algo.txt', type: 'text', readable: true, text: bigText },
+        { name: 'diagram.png', type: 'image', kind: 'image', note: 'Architecture diagram' }
+      ],
+      query: 'algorithm',
+      tokenBudget: 170
+    });
+    assert.ok(mixed.tokens <= 170, `Expected <= 170 tokens, got ${mixed.tokens}`);
+    assert.ok(!mixed.markdown.includes('## Images'), 'Images section should be dropped first to fit budget');
+    assert.ok(mixed.includedChunks.length >= 1, 'Text excerpts should be kept when Images section is dropped');
+
+    // 3) Long note is capped at 500 chars
+    const longPack = RT.buildLayer1Pack({
+      files: [{ name: 'pic.webp', type: 'image', kind: 'image', note: 'z'.repeat(700) }],
+      tokenBudget: 2000
+    });
+    assert.ok(longPack.markdown.includes(`"${'z'.repeat(500)}"`));
+    assert.ok(!longPack.markdown.includes('z'.repeat(501)));
+
+    // 4) Context-only mode includes Images ONLY when linked images exist
+    const ctxNoImg = RT.composeInjectionText({
+      content: 'Base summary',
+      includeSummary: false,
+      resourcesDetected: [{ name: 'notes.txt', type: 'text', hash: 'h1', readable: true }]
+    });
+    assert.strictEqual(ctxNoImg, 'Base summary');
+
+    const ctxWithImg = RT.composeInjectionText({
+      content: 'Base summary',
+      includeSummary: false,
+      resourcesDetected: [{ name: 'bug.png', type: 'image', hash: 'img1' }],
+      imageNotes: { img1: 'Red error banner' }
+    });
+    assert.ok(ctxWithImg.includes('## Images'));
+    assert.ok(ctxWithImg.includes('bug.png: "Red error banner" (image file, not readable as text; attach it to share it)'));
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 })();

@@ -469,6 +469,20 @@
     }
     const effectiveIncludeSummary = effectiveMode === 'both';
 
+    let imageNotes = {};
+    const imgHashes = Array.from(new Set([
+      ...(Array.isArray(capsule.resourceIds) ? capsule.resourceIds : []),
+      ...(Array.isArray(capsule.resourcesDetected)
+        ? capsule.resourcesDetected.filter((r) => r && (r.type === 'image' || r.kind === 'image')).map((r) => r.hash)
+        : [])
+    ].filter(Boolean)));
+    if (imgHashes.length > 0) {
+      const hasResp = await sendBgMessage({ type: 'RESOURCE_HAS', hashes: imgHashes });
+      if (hasResp && hasResp.notes && typeof hasResp.notes === 'object') {
+        imageNotes = hasResp.notes;
+      }
+    }
+
     const canCompose = typeof CapsuleResourceTools !== 'undefined' && typeof CapsuleResourceTools.composeInjectionText === 'function';
     const composedBody = canCompose
       ? CapsuleResourceTools.composeInjectionText({
@@ -476,7 +490,8 @@
           includeSummary: effectiveIncludeSummary,
           resourcePack: capsule.resourcePack,
           resourceDigest: capsule.resourceSummary?.text,
-          resourcesDetected: capsule.resourcesDetected
+          resourcesDetected: capsule.resourcesDetected,
+          imageNotes
         })
       : (capsule.content || "");
     const text = " [System Context]: The following text contains information/context I have saved previously. Please use this as reference context for our conversation: \n\n" + composedBody;
