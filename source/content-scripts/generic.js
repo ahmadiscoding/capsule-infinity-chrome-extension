@@ -484,50 +484,55 @@
     if (!input) {
       // Fallback: copy
       await CapsuleUtils.copyToClipboard(text);
-      showToast('Copied! Paste into chat.', 'success');
-      const hasRes = (capsule.resourceIds?.length > 0) || (capsule.resourcesDetected?.length > 0);
-      const fallbackBanner = hasRes ? await showResourceReminderBanner(capsule) : false;
-      if (typeof ciLog === 'function') ciLog('inject', { path: sourcePath, capsuleId: String(capsule.id || id || '').slice(0, 8), includeSummary: effectiveIncludeSummary, packLen: (capsule.resourcePack || '').length, idsCount: (capsule.resourceIds || []).length, detectedCount: (capsule.resourcesDetected || []).length, composeUsed: canCompose, bannerShown: fallbackBanner, reason: 'no-input-fallback-copied' });
-      return { ok: false, method: 'clipboard', reason: 'no-input-fallback-copied' };
+      showToast('Could not insert automatically. Copied. Press Ctrl+V in the chat.', 'info');
+      if (typeof ciLog === 'function') ciLog('inject', { path: sourcePath, capsuleId: String(capsule.id || id || '').slice(0, 8), includeSummary: effectiveIncludeSummary, packLen: (capsule.resourcePack || '').length, idsCount: (capsule.resourceIds || []).length, detectedCount: (capsule.resourcesDetected || []).length, composeUsed: canCompose, bannerShown: false, reason: 'no-input-fallback-copied' });
+      return { ok: false, method: 'copied-fallback', reason: 'copied-fallback' };
     }
 
-    // Inject based on input type
-    if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
-      const nativeSetter = Object.getOwnPropertyDescriptor(
-        input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,
-        'value'
-      )?.set;
-      if (nativeSetter) nativeSetter.call(input, text);
-      else input.value = text;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-      input.focus();
-    } else if (input.contentEditable === 'true') {
-      input.focus();
-      document.execCommand('selectAll', false, null);
-      document.execCommand('insertText', false, text);
+    const insertRes = await insertTextVerified(input, text);
+    if (!insertRes.ok) {
+      const minOk = Math.ceil(text.length * 0.9);
+      if (text.length > 0 && insertRes.actualLen > 0 && insertRes.actualLen < minOk) {
+        showToast('The site may have shortened the text. Use Copy and paste, or Download the files.', 'warning');
+      } else {
+        showToast('Could not insert automatically. Copied. Press Ctrl+V in the chat.', 'info');
+      }
+      if (typeof ciLog === 'function') {
+        ciLog('inject', {
+          path: sourcePath,
+          capsuleId: String(capsule.id || id || '').slice(0, 8),
+          includeSummary: effectiveIncludeSummary,
+          packLen: (capsule.resourcePack || '').length,
+          idsCount: (capsule.resourceIds || []).length,
+          detectedCount: (capsule.resourcesDetected || []).length,
+          composeUsed: canCompose,
+          bannerShown: false,
+          reason: insertRes.reason || 'copied-fallback'
+        });
+      }
+      return { ok: false, method: insertRes.method || 'copied-fallback', reason: insertRes.reason || 'copied-fallback' };
     }
 
-    // Animation
-    const rect = input.getBoundingClientRect();
+    // Animation (only after verified insertion)
+    const activeInput = findDialogueBox() || input;
+    const rect = activeInput.getBoundingClientRect();
     CapsuleAnimation.playInjectPulse(rect);
 
-    // Shared 400ms insertion check (never blocks or retries)
+    // Merged post-insert check at ~400ms total (250ms after 150ms verification): warn only on partial 0%..90%
     setTimeout(() => {
       try {
-        const box = findDialogueBox() || input;
-        const currentLen = (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT')
-          ? (box.value || '').length
-          : (box.innerText || box.textContent || '').length;
-        const shortened = text.length > 0 && currentLen < text.length * 0.95;
+        const box = findDialogueBox() || activeInput;
+        const currentLen = readComposerTextLength(box);
+        const minOk = Math.ceil(text.length * 0.9);
+        const partialShortened = text.length > 0 && currentLen > 0 && currentLen < minOk;
         if (typeof ciLog === 'function') {
-          ciLog('insert-check', { insertedLen: text.length, composerLen: currentLen, shortened });
+          ciLog('insert-check', { insertedLen: text.length, composerLen: currentLen, shortened: partialShortened });
         }
-        if (shortened) {
+        if (partialShortened) {
           showToast('The site may have shortened the text. Use Copy and paste, or Download the files.', 'warning');
         }
       } catch (_) {}
-    }, 400);
+    }, 250);
 
     let triedAttachCount = 0;
     if (opts.tryAttach === true) {
@@ -585,7 +590,145 @@
         reason: bannerReason
       });
     }
-    return { ok: true, triedAttachCount };
+    return { ok: true, method: insertRes.method, triedAttachCount };
+  }
+
+  function readComposerTextLength(el) {
+    if (!el) return 0;
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      return (el.value || '').length;
+    }
+    return (el.innerText || el.textContent || '').length;
+  }
+
+  function selectAllComposerContents(el) {
+    if (!el) return;
+    try { el.focus(); } catch (_) {}
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      try { el.select(); } catch (_) {}
+      return;
+    }
+    try {
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } catch (_) {}
+    try { document.execCommand('selectAll', false, null); } catch (_) {}
+  }
+
+  async function insertTextVerified(initialInput, text) {
+    const wait150 = () => new Promise((r) => setTimeout(r, 150));
+    const targetLen = (text || '').length;
+    const minOkLen = Math.ceil(targetLen * 0.9);
+    const logAttempt = (el, method, verified, actualLen, extra = {}) => {
+      if (typeof ciLog === 'function') {
+        ciLog('insert-attempt', {
+          tag: String(el?.tagName || ''),
+          isContentEditable: !!el?.isContentEditable,
+          contentEditableAttr: String(el?.getAttribute?.('contenteditable') ?? ''),
+          method,
+          verified,
+          insertedLen: targetLen,
+          composerLen: actualLen,
+          ...extra
+        });
+      }
+    };
+
+    // TEXTAREA / INPUT existing native value setter path
+    if (initialInput.tagName === 'TEXTAREA' || initialInput.tagName === 'INPUT') {
+      try {
+        const nativeSetter = Object.getOwnPropertyDescriptor(
+          initialInput.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,
+          'value'
+        )?.set;
+        if (nativeSetter) nativeSetter.call(initialInput, text);
+        else initialInput.value = text;
+        initialInput.dispatchEvent(new Event('input', { bubbles: true }));
+        initialInput.dispatchEvent(new Event('change', { bubbles: true }));
+        initialInput.focus();
+      } catch (_) {}
+      await wait150();
+      const box = findDialogueBox() || initialInput;
+      const len = readComposerTextLength(box);
+      const ok = targetLen === 0 ? true : len >= minOkLen;
+      logAttempt(box, 'native-value', ok, len);
+      if (ok) return { ok: true, method: 'native-value', actualLen: len };
+    }
+
+    // Method 1 (for contentEditable): focus + selectAll + execCommand('insertText')
+    if (initialInput.isContentEditable) {
+      let cmdOk = false;
+      try {
+        selectAllComposerContents(initialInput);
+        cmdOk = !!document.execCommand('insertText', false, text);
+      } catch (_) {
+        cmdOk = false;
+      }
+      await wait150();
+      const box1 = findDialogueBox() || initialInput;
+      const len1 = readComposerTextLength(box1);
+      const ok1 = targetLen === 0 ? cmdOk : len1 >= minOkLen;
+      logAttempt(box1, 'execCommand', ok1, len1, { cmdReturn: cmdOk });
+      if (ok1) return { ok: true, method: 'execCommand', actualLen: len1 };
+    }
+
+    // Method 2: synthetic paste ClipboardEvent with text/plain
+    {
+      const target2 = findDialogueBox() || initialInput;
+      try {
+        selectAllComposerContents(target2);
+        const dt = new DataTransfer();
+        dt.setData('text/plain', text);
+        const pasteEvt = new ClipboardEvent('paste', {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt
+        });
+        target2.dispatchEvent(pasteEvt);
+      } catch (_) {}
+      await wait150();
+      const box2 = findDialogueBox() || target2;
+      const len2 = readComposerTextLength(box2);
+      const ok2 = targetLen === 0 ? true : len2 >= minOkLen;
+      logAttempt(box2, 'paste-event', ok2, len2);
+      if (ok2) return { ok: true, method: 'paste-event', actualLen: len2 };
+    }
+
+    // Method 3: beforeinput InputEvent with inputType 'insertFromPaste'
+    {
+      const target3 = findDialogueBox() || initialInput;
+      try {
+        selectAllComposerContents(target3);
+        const dt = new DataTransfer();
+        dt.setData('text/plain', text);
+        const inputEvt = new InputEvent('beforeinput', {
+          bubbles: true,
+          cancelable: true,
+          inputType: 'insertFromPaste',
+          data: text,
+          dataTransfer: dt
+        });
+        target3.dispatchEvent(inputEvt);
+      } catch (_) {}
+      await wait150();
+      const box3 = findDialogueBox() || target3;
+      const len3 = readComposerTextLength(box3);
+      const ok3 = targetLen === 0 ? true : len3 >= minOkLen;
+      logAttempt(box3, 'beforeinput-paste', ok3, len3);
+      if (ok3) return { ok: true, method: 'beforeinput-paste', actualLen: len3 };
+    }
+
+    // Method 4: final clipboard fallback
+    const box4 = findDialogueBox() || initialInput;
+    const len4 = readComposerTextLength(box4);
+    await CapsuleUtils.copyToClipboard(text);
+    logAttempt(box4, 'copied-fallback', false, len4);
+    return { ok: false, method: 'copied-fallback', reason: 'copied-fallback', actualLen: len4 };
   }
 
   const sendBgMessage = (msg) => new Promise((resolve) => {
