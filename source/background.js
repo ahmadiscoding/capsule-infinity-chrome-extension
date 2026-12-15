@@ -755,7 +755,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const origType = m.origType || CapsuleResourceTools.classifyFile(m.name, m.mime);
         const maxBytes = (!isSiteText && origType === 'pdf')
           ? CapsuleResourceTools.CAPSULE_LIMITS.MAX_PDF_BYTES
-          : CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES;
+          : ((!isSiteText && origType === 'image')
+            ? CapsuleResourceTools.CAPSULE_LIMITS.MAX_IMAGE_BYTES
+            : CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES);
         activeResourceUploads[uploadId] = {
           meta: m,
           maxBytes,
@@ -811,19 +813,80 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const isSiteText = upload.meta?.siteText === true;
           const origType = upload.meta?.origType || CapsuleResourceTools.classifyFile(name, mime);
           let fileType = isSiteText ? 'text' : origType;
-          if (!isSiteText && fileType === 'image') {
+          const blob = new Blob(upload.chunks, { type: mime });
+          const buf = await blob.arrayBuffer();
+          let imageSniff = null;
+          if (!isSiteText && (fileType === 'image' || fileType === 'unknown')) {
+            imageSniff = CapsuleResourceTools.sniffImageBytes(new Uint8Array(buf, 0, Math.min(16, buf.byteLength)));
+            if (fileType === 'image' && !imageSniff) {
+              sendResponse({ error: 'UNSUPPORTED_FILE_TYPE', fileType: 'unsupported' });
+              return;
+            }
+            if (fileType === 'unknown' && imageSniff) {
+              fileType = 'image';
+            }
+          }
+          if (!isSiteText && fileType === 'unsupported') {
             sendResponse({ error: 'UNSUPPORTED_FILE_TYPE', fileType });
             return;
           }
-          const blob = new Blob(upload.chunks, { type: mime });
           const maxBytes = (!isSiteText && fileType === 'pdf')
             ? CapsuleResourceTools.CAPSULE_LIMITS.MAX_PDF_BYTES
-            : CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES;
+            : ((!isSiteText && fileType === 'image')
+              ? CapsuleResourceTools.CAPSULE_LIMITS.MAX_IMAGE_BYTES
+              : CapsuleResourceTools.CAPSULE_LIMITS.MAX_FILE_BYTES);
           if (blob.size > maxBytes) {
             sendResponse({ error: 'FILE_TOO_LARGE' });
             return;
           }
-          const buf = await blob.arrayBuffer();
+          if (!isSiteText && fileType === 'image') {
+            const hash = await CapsuleResourceTools.sha256Hex(buf);
+            const existing = await CapsuleVault.getResource(hash);
+            const imgMime = imageSniff?.mime || mime || 'image/png';
+            if (existing) {
+              await recordCapturedForTab(sender, { hash, name: existing.name || name, size: existing.size ?? blob.size, type: 'image', at: Date.now() });
+              sendResponse({
+                hash,
+                readable: false,
+                kind: 'image',
+                attachable: true,
+                note: existing.note || '',
+                tokens: 0,
+                parseStatus: 'image',
+                fileType: 'image',
+                deduped: true
+              });
+              return;
+            }
+            await CapsuleVault.putResource({
+              hash,
+              name,
+              type: 'image',
+              origType: 'image',
+              kind: 'image',
+              attachable: true,
+              mime: imgMime,
+              size: blob.size,
+              blob,
+              readable: false,
+              parseStatus: 'image',
+              tokens: 0,
+              addedAt: Date.now()
+            });
+            await recordCapturedForTab(sender, { hash, name, size: blob.size, type: 'image', at: Date.now() });
+            sendResponse({
+              hash,
+              readable: false,
+              kind: 'image',
+              attachable: true,
+              note: '',
+              tokens: 0,
+              parseStatus: 'image',
+              fileType: 'image',
+              deduped: false
+            });
+            return;
+          }
           if (!isSiteText && fileType === 'pdf') {
             const hash = await CapsuleResourceTools.sha256Hex(buf);
             const existing = await CapsuleVault.getResource(hash);
@@ -932,6 +995,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               found: true,
               hash: res.hash,
               type: res.origType || res.type,
+              kind: res.kind || res.type,
+              attachable: typeof res.attachable === 'boolean' ? res.attachable : (res.type === 'image'),
+              note: res.note || '',
               readable: !!res.readable,
               parseStatus: res.parseStatus || (res.readable ? 'ok' : 'pending'),
               pages: res.pages || 0,
@@ -1037,6 +1103,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 hash: rec.hash,
                 name: rec.name,
                 type: rec.origType || rec.type,
+                kind: rec.kind || rec.type,
+                attachable: typeof rec.attachable === 'boolean' ? rec.attachable : (rec.type === 'image'),
+                note: rec.note || '',
                 size: rec.size,
                 readable: !!rec.readable,
                 parseStatus: rec.parseStatus || (rec.readable ? 'ok' : 'pending'),
@@ -1285,6 +1354,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ ok: true });
         } catch (err) {
           sendResponse({ error: err?.message || 'RESOURCE_CLEAR_ALL_FAILED' });
+        }
+      })();
+      return true;
+    }
+
+    case 'RESOURCE_SET_NOTE': {
+      (async () => {
+        try {
+          if (sender?.id !== chrome.runtime.id) {
+            sendResponse({ ok: false, error: 'FORBIDDEN' });
+            return;
+          }
+          const targetHash = message.id || message.hash;
+          if (!targetHash) {
+            sendResponse({ ok: false, error: 'INVALID_HASH' });
+            return;
+          }
+          const cleanNote = CapsuleResourceTools.normalizeResourceNote(message.note || '');
+          const updated = await CapsuleVault.updateResource(targetHash, { note: cleanNote });
+          if (!updated) {
+            sendResponse({ ok: false, error: 'NOT_FOUND' });
+            return;
+          }
+          sendResponse({ ok: true, note: cleanNote });
+        } catch (err) {
+          sendResponse({ ok: false, error: err?.message || 'RESOURCE_SET_NOTE_FAILED' });
         }
       })();
       return true;

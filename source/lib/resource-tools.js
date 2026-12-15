@@ -7,6 +7,7 @@ const CAPSULE_LIMITS = {
   LAYER1_TOKEN_BUDGET: 2000,
   WARN_TOKENS: 4000,
   MAX_FILE_BYTES: 10 * 1024 * 1024,            // Placeholder 10 MB cap for text/markdown/code
+  MAX_IMAGE_BYTES: 10 * 1024 * 1024,           // Placeholder 10 MB cap for images (manual & auto-capture)
   MAX_PDF_BYTES: 100 * 1024 * 1024,            // Placeholder 100 MB cap for manual PDF add
   PDF_AUTO_CAPTURE_MAX_BYTES: 25 * 1024 * 1024,// Placeholder 25 MB cap for auto-captured PDFs
   PDF_AUTO_PARSE_MAX_BYTES: 25 * 1024 * 1024,  // Placeholder 25 MB cap for auto-parsing PDFs
@@ -40,7 +41,43 @@ const CapsuleResourceTools = {
     ]),
     codeFilenames: new Set(['makefile', 'dockerfile']),
     pdf: new Set(['pdf']),
-    image: new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif'])
+    image: new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']),
+    unsupported: new Set(['svg', 'bmp', 'ico', 'avif'])
+  },
+
+  ALLOWED_IMAGE_MIMES: new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp']),
+
+  sniffImageBytes(bytesInput) {
+    if (!bytesInput) return null;
+    const u8 = bytesInput instanceof Uint8Array
+      ? bytesInput
+      : (bytesInput instanceof ArrayBuffer ? new Uint8Array(bytesInput) : null);
+    if (!u8 || u8.length < 4) return null;
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (u8.length >= 8 && u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4E && u8[3] === 0x47
+      && u8[4] === 0x0D && u8[5] === 0x0A && u8[6] === 0x1A && u8[7] === 0x0A) {
+      return { isImage: true, mime: 'image/png', ext: 'png' };
+    }
+    // JPEG: FF D8 FF
+    if (u8[0] === 0xFF && u8[1] === 0xD8 && u8[2] === 0xFF) {
+      return { isImage: true, mime: 'image/jpeg', ext: 'jpg' };
+    }
+    // GIF: GIF87a / GIF89a
+    if (u8.length >= 6 && u8[0] === 0x47 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x38
+      && (u8[4] === 0x37 || u8[4] === 0x39) && u8[5] === 0x61) {
+      return { isImage: true, mime: 'image/gif', ext: 'gif' };
+    }
+    // WebP: RIFF....WEBP
+    if (u8.length >= 12 && u8[0] === 0x52 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x46
+      && u8[8] === 0x57 && u8[9] === 0x45 && u8[10] === 0x42 && u8[11] === 0x50) {
+      return { isImage: true, mime: 'image/webp', ext: 'webp' };
+    }
+    return null;
+  },
+
+  normalizeResourceNote(note) {
+    if (typeof note !== 'string') return '';
+    return note.trim().slice(0, 500);
   },
 
   classifyFile(name = '', mime = '') {
@@ -56,16 +93,31 @@ const CapsuleResourceTools = {
       if (this.EXT_GROUPS.text.has(ext)) return 'text';
       if (this.EXT_GROUPS.pdf.has(ext)) return 'pdf';
       if (this.EXT_GROUPS.image.has(ext)) return 'image';
+      if (this.EXT_GROUPS.unsupported.has(ext)) return 'unsupported';
       return 'unknown';
     }
 
-    const m = String(mime || '').toLowerCase();
+    const m = String(mime || '').toLowerCase().split(';')[0].trim();
     if (m === 'application/pdf') return 'pdf';
-    if (m.startsWith('image/')) return 'image';
+    if (m === 'image/svg+xml') return 'unsupported';
+    if (this.ALLOWED_IMAGE_MIMES.has(m)) return 'image';
+    if (m.startsWith('image/')) return 'unsupported';
     if (m === 'text/markdown' || m === 'text/x-markdown') return 'markdown';
     if (m === 'application/json' || m.includes('javascript') || m.includes('typescript') || m.includes('xml')) return 'code';
     if (m.startsWith('text/')) return 'text';
     return 'unknown';
+  },
+
+  classifyWithBytes(name = '', mime = '', firstBytes = null) {
+    const baseType = this.classifyFile(name, mime);
+    const sniff = firstBytes ? this.sniffImageBytes(firstBytes) : null;
+    if (baseType === 'image') {
+      return sniff ? 'image' : 'unsupported';
+    }
+    if (baseType === 'unknown' && sniff) {
+      return 'image';
+    }
+    return baseType;
   },
 
   estimateTokens(text) {

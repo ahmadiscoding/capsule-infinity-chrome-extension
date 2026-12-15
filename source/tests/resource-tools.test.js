@@ -318,6 +318,38 @@ async function runTest(name, fn) {
     assert.strictEqual(RC.shouldAcceptCaptureEvent(undefined), false);
   });
 
+  await runTest('image classification checks magic bytes, rejects fake extensions and SVG, enforces limits and note cap', async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01]);
+    const jpgBytes = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+    const gifBytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00]);
+    const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+    const fakePngText = new TextEncoder().encode('hello this is plain text disguised as png');
+
+    assert.strictEqual(RT.classifyWithBytes('photo.png', 'image/png', pngBytes), 'image');
+    assert.strictEqual(RT.classifyWithBytes('photo.jpg', 'image/jpeg', jpgBytes), 'image');
+    assert.strictEqual(RT.classifyWithBytes('anim.gif', 'image/gif', gifBytes), 'image');
+    assert.strictEqual(RT.classifyWithBytes('pic.webp', 'image/webp', webpBytes), 'image');
+    assert.strictEqual(RT.classifyWithBytes('pasted', '', pngBytes), 'image');
+
+    assert.strictEqual(RT.classifyWithBytes('fake.png', 'image/png', fakePngText), 'unsupported');
+    assert.strictEqual(RT.classifyFile('vector.svg', 'image/svg+xml'), 'unsupported');
+    assert.strictEqual(RT.classifyWithBytes('vector.svg', 'image/svg+xml', fakePngText), 'unsupported');
+    assert.strictEqual(RT.CAPSULE_LIMITS.MAX_IMAGE_BYTES, 10 * 1024 * 1024);
+
+    // SHA-256 dedupe: same filename "image.png" with different bytes -> different hashes
+    const h1 = await RT.sha256Hex(pngBytes.buffer);
+    const pngBytes2 = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x02]);
+    const h2 = await RT.sha256Hex(pngBytes2.buffer);
+    const h1Again = await RT.sha256Hex(pngBytes.buffer);
+    assert.notStrictEqual(h1, h2);
+    assert.strictEqual(h1, h1Again);
+
+    // Note trimming & 500-char cap
+    const longNote = '  ' + 'x'.repeat(620) + '  ';
+    const normalized = RT.normalizeResourceNote(longNote);
+    assert.strictEqual(normalized.length, 500);
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 })();

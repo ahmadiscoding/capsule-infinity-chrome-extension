@@ -62,7 +62,7 @@ const CapsuleVault = {
     });
   },
 
-  async putResource({ hash, name, type, origType, mime, size, blob, readable, addedAt, tokens, parseStatus, pages, parseError, truncated, outline }) {
+  async putResource({ hash, name, type, origType, mime, size, blob, readable, kind, attachable, note, addedAt, tokens, parseStatus, pages, parseError, truncated, outline }) {
     if (!hash) throw new Error('putResource requires hash');
     const db = await this.open();
     const tx = db.transaction(['resources'], 'readwrite');
@@ -74,6 +74,9 @@ const CapsuleVault = {
         name: name || 'unnamed',
         type: type || 'unsupported',
         ...(origType ? { origType } : {}),
+        ...(kind ? { kind } : {}),
+        ...(typeof attachable === 'boolean' ? { attachable } : {}),
+        ...(typeof note === 'string' && note ? { note } : {}),
         mime: mime || '',
         size: size || (blob ? blob.size : 0) || 0,
         blob: blob || null,
@@ -259,6 +262,9 @@ const CapsuleVault = {
         hash: r.hash,
         name: r.name || 'File',
         type: r.origType || r.type || 'unknown',
+        kind: r.kind || r.type || 'unknown',
+        attachable: typeof r.attachable === 'boolean' ? r.attachable : (r.type === 'image'),
+        note: r.note || '',
         size: r.size || 0,
         readable: !!r.readable,
         parseStatus: r.parseStatus || (r.readable ? 'ok' : 'pending'),
