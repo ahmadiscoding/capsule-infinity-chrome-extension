@@ -725,8 +725,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             return;
           }
           if (!response.ok) {
-            console.error('[Background AI Compression] Non-OK response:', response.status, JSON.stringify(result).substring(0, 300));
-            sendResponse({ error: "UNKNOWN", raw: result });
+            const errCode = typeof result?.error === 'string'
+              ? result.error
+              : (typeof result?.message === 'string' ? result.message : `HTTP_${response.status}`);
+            console.warn('[Background AI Compression] Non-OK response:', response.status, String(errCode).slice(0, 120));
+            sendResponse({ error: "SERVICE_UNAVAILABLE" });
             return;
           }
 
