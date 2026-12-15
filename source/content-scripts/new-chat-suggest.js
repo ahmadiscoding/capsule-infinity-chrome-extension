@@ -470,7 +470,7 @@
     };
     activeChipCleanup = doCleanup;
 
-    const runInsert = async (mode, tryAttach, actionName) => {
+    const runInsert = async (mode, actionName) => {
       if (typeof onActionClick === 'function') onActionClick(actionName, suggestion);
       insertBtn.disabled = true;
       if (insertBothBtn) insertBothBtn.disabled = true;
@@ -481,7 +481,6 @@
         }
         const res = await window.__capsuleInfinityInject(suggestion.id, {
           mode,
-          tryAttach,
           sourcePath: 'new-chat-chip'
         });
         if (res && res.ok === false) throw new Error('Insert failed');
@@ -526,11 +525,11 @@
 
     insertBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      runInsert('context', false, 'insert');
+      runInsert('context', 'insert');
     });
     insertBothBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
-      runInsert('both', true, 'insert-both');
+      runInsert('both', 'insert-both');
     });
     otherBtn.addEventListener('click', (e) => {
       e.stopPropagation();

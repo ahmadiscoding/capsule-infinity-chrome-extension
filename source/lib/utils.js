@@ -295,7 +295,7 @@ const CapsuleUtils = {
       try {
         chrome.tabs.sendMessage(
           targetTab.id,
-          { type: 'INJECT_CAPSULE', capsuleId: capsule.id, mode, tryAttach: true, sourcePath: 'use-in-chat' },
+          { type: 'INJECT_CAPSULE', capsuleId: capsule.id, mode, sourcePath: 'use-in-chat' },
           (r) => {
             if (chrome.runtime.lastError) {
               resolve({ resp: null, sendError: chrome.runtime.lastError.message || 'sendMessage failed' });

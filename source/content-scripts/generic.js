@@ -445,9 +445,9 @@
     }
 
     const hasLocalPack = !!(capsule.resourcePack && String(capsule.resourcePack).trim());
-    let effectiveIncludeSummary = !!capsule.includeSummary;
+    let effectiveMode = capsule.includeSummary ? 'both' : 'context';
     if (opts.mode === 'context' || opts.mode === 'both') {
-      effectiveIncludeSummary = opts.mode === 'both';
+      effectiveMode = opts.mode;
     } else if (hasLocalPack) {
       let storedMode = 'ask';
       try {
@@ -462,11 +462,12 @@
           if (typeof ciLog === 'function') ciLog('inject', { path: sourcePath, capsuleId: String(capsule.id || id || '').slice(0, 8), includeSummary: false, packLen: (capsule.resourcePack || '').length, idsCount: (capsule.resourceIds || []).length, detectedCount: (capsule.resourcesDetected || []).length, composeUsed: false, bannerShown: false, reason: 'chooser-cancelled' });
           return { ok: false, reason: 'chooser-cancelled' };
         }
-        effectiveIncludeSummary = chosen === 'both';
+        effectiveMode = chosen;
       } else {
-        effectiveIncludeSummary = storedMode === 'both';
+        effectiveMode = storedMode;
       }
     }
+    const effectiveIncludeSummary = effectiveMode === 'both';
 
     const canCompose = typeof CapsuleResourceTools !== 'undefined' && typeof CapsuleResourceTools.composeInjectionText === 'function';
     const composedBody = canCompose
@@ -534,53 +535,24 @@
       } catch (_) {}
     }, 250);
 
-    let triedAttachCount = 0;
-    if (opts.tryAttach === true) {
-      const detectedList = Array.isArray(capsule.resourcesDetected) ? capsule.resourcesDetected : [];
-      const idList = Array.isArray(capsule.resourceIds) ? capsule.resourceIds : [];
-      const candidateSpecs = [];
-      const seenSpecHash = new Set();
-      for (const r of detectedList) {
-        if (r?.hash && !seenSpecHash.has(r.hash)) {
-          seenSpecHash.add(r.hash);
-          candidateSpecs.push({ hash: r.hash, name: r.name || 'file' });
-        }
-      }
-      for (let i = 0; i < idList.length; i++) {
-        const h = idList[i];
-        if (h && !seenSpecHash.has(h)) {
-          seenSpecHash.add(h);
-          candidateSpecs.push({ hash: h, name: `File ${i + 1}` });
-        }
-      }
-      if (candidateSpecs.length > 0) {
-        const hasResp = await sendBgMessage({ type: 'RESOURCE_HAS', hashes: candidateSpecs.map((s) => s.hash) });
-        const existingSet = new Set(Array.isArray(hasResp?.existing) ? hasResp.existing : []);
-        const onDeviceSpecs = candidateSpecs.filter((s) => existingSet.has(s.hash));
-        if (onDeviceSpecs.length > 0) {
-          const res = await attemptAttachFiles(onDeviceSpecs);
-          triedAttachCount = res.attemptedCount || 0;
-        }
-      }
-    }
+    showToast('Capsule injected!', 'success');
 
-    if (triedAttachCount > 0) {
-      showToast(`Inserted. Tried to attach ${triedAttachCount} file(s). If you do not see them in the chat, use Download in the banner.`, 'info');
-    } else {
-      showToast('Capsule injected!', 'success');
-    }
-
-    const hasBannerResources = (capsule.resourceIds?.length > 0) || (capsule.resourcesDetected?.length > 0);
     let bannerShown = false;
-    let bannerReason = hasBannerResources ? 'banner-aborted' : 'no-resources';
-    if (hasBannerResources) {
-      bannerShown = await showResourceReminderBanner(capsule);
-      bannerReason = bannerShown ? 'shown' : 'banner-empty-or-error';
+    let bannerReason = 'context-only';
+    if (effectiveMode === 'both') {
+      const hasBannerResources = (capsule.resourceIds?.length > 0) || (capsule.resourcesDetected?.length > 0);
+      if (hasBannerResources) {
+        bannerShown = await showResourceReminderBanner(capsule);
+        bannerReason = bannerShown ? 'shown' : 'no-on-device-readable-files';
+      } else {
+        bannerReason = 'no-resources';
+      }
     }
     if (typeof ciLog === 'function') {
       ciLog('inject', {
         path: sourcePath,
         capsuleId: String(capsule.id || id || '').slice(0, 8),
+        mode: effectiveMode,
         includeSummary: effectiveIncludeSummary,
         packLen: (capsule.resourcePack || '').length,
         idsCount: (capsule.resourceIds || []).length,
@@ -590,7 +562,7 @@
         reason: bannerReason
       });
     }
-    return { ok: true, method: insertRes.method, triedAttachCount };
+    return { ok: true, method: insertRes.method };
   }
 
   function readComposerTextLength(el) {
@@ -802,97 +774,118 @@
 
   async function showResourceReminderBanner(capsule) {
     try {
-    const detected = Array.isArray(capsule.resourcesDetected) ? capsule.resourcesDetected : [];
-    const resIds = Array.isArray(capsule.resourceIds) ? capsule.resourceIds : [];
-    const rawItems = detected.length > 0
-      ? detected.map((r) => ({ name: r.name || 'File', hash: r.hash || null, readable: r.readable !== false, parseStatus: r.parseStatus || '' }))
-      : resIds.map((h, i) => ({ name: `File ${i + 1}`, hash: h, readable: true, parseStatus: '' }));
-    if (rawItems.length === 0) return false;
+      const detected = Array.isArray(capsule.resourcesDetected) ? capsule.resourcesDetected : [];
+      const resIds = Array.isArray(capsule.resourceIds) ? capsule.resourceIds : [];
+      const allHashes = Array.from(new Set([...resIds, ...detected.map((r) => r?.hash).filter(Boolean)]));
+      if (allHashes.length === 0) return false;
 
-    const allHashes = Array.from(new Set([...resIds, ...rawItems.map(r => r.hash).filter(Boolean)]));
-    let existingSet = new Set();
-    if (allHashes.length > 0) {
       const resp = await new Promise((resolve) => {
         chrome.runtime.sendMessage({ type: 'RESOURCE_HAS', hashes: allHashes }, (r) => {
           resolve(chrome.runtime.lastError ? { existing: [] } : (r || { existing: [] }));
         });
       });
-      existingSet = new Set(resp.existing || []);
-    }
+      const existingSet = new Set(Array.isArray(resp?.existing) ? resp.existing : []);
+      if (existingSet.size === 0) return false;
 
-    document.querySelector('.ci-banner-resource')?.remove();
-    let wrapper = document.querySelector('.ci-banner-wrapper');
-    if (!wrapper) {
-      wrapper = document.createElement('div');
-      wrapper.className = 'ci-banner-wrapper';
-      document.body.appendChild(wrapper);
-    }
+      const cleanedDetected = (typeof CapsuleResourceTools !== 'undefined' && typeof CapsuleResourceTools.cleanAttachmentList === 'function')
+        ? CapsuleResourceTools.cleanAttachmentList(detected, existingSet)
+        : detected;
 
-    const banner = document.createElement('div');
-    banner.className = 'ci-banner ci-banner-resource ci-banner-visible';
-    const totalCount = rawItems.length;
-    const shownItems = rawItems.slice(0, 5);
+      const onDeviceItems = [];
+      const seenHashes = new Set();
+      for (const r of cleanedDetected) {
+        if (!r || !r.hash || !existingSet.has(r.hash) || r.readable === false) continue;
+        if (seenHashes.has(r.hash)) continue;
+        seenHashes.add(r.hash);
+        onDeviceItems.push({ name: r.name || 'File', hash: r.hash });
+      }
+      if (onDeviceItems.length === 0) return false;
 
-    const rowsHtml = shownItems.map((it) => {
-      const onDevice = !!(it.hash && existingSet.has(it.hash));
-      const statusText = onDevice
-        ? (it.parseStatus === 'scanned' ? 'on this device (scanned)' : 'on this device')
-        : (it.parseStatus === 'scanned' ? 'scanned (no OCR)' : (!it.readable ? 'not readable' : 'not on this device'));
-      const statusCls = onDevice ? 'on-device' : '';
-      const btns = onDevice
-        ? `<button type="button" class="ci-resource-btn-sm ci-res-try-attach" data-hash="${CapsuleUtils.sanitize(it.hash)}" data-name="${CapsuleUtils.sanitize(it.name)}">Try to attach</button><button type="button" class="ci-resource-btn-sm ci-res-download" data-hash="${CapsuleUtils.sanitize(it.hash)}" data-name="${CapsuleUtils.sanitize(it.name)}">Download</button>`
-        : '';
-      return `<div class="ci-res-banner-row" data-hash="${CapsuleUtils.sanitize(it.hash || '')}" data-name="${CapsuleUtils.sanitize(it.name)}"><span class="ci-res-banner-name">${CapsuleUtils.sanitize(it.name)}</span><span class="ci-res-banner-status ${statusCls}">${statusText}</span><span class="ci-res-banner-actions">${btns}</span></div>`;
-    }).join('');
+      document.querySelector('.ci-banner-resource')?.remove();
+      let wrapper = document.querySelector('.ci-banner-wrapper');
+      if (!wrapper) {
+        wrapper = document.createElement('div');
+        wrapper.className = 'ci-banner-wrapper';
+        document.body.appendChild(wrapper);
+      }
 
-    banner.innerHTML = `
-      <div class="ci-res-banner-head">
-        <span class="ci-banner-text">This capsule used ${totalCount} file(s). Attach them to this chat if the AI needs the originals. Capsule cannot upload files for you silently.</span>
-        <button class="ci-banner-dismiss" id="ci-res-banner-close" aria-label="Dismiss banner">&times;</button>
-      </div>
-      <div class="ci-res-banner-list">${rowsHtml}</div>
-    `;
-    wrapper.appendChild(banner);
-    banner.querySelector('#ci-res-banner-close')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      banner.remove();
-    });
+      const banner = document.createElement('div');
+      banner.className = 'ci-banner ci-banner-resource ci-banner-visible';
+      const shownItems = onDeviceItems.slice(0, 5);
 
-    banner.querySelectorAll('.ci-res-download').forEach((btn) => {
-      btn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        try {
-          const file = await fetchVaultFile(btn.dataset.hash, btn.dataset.name);
-          const url = URL.createObjectURL(file);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = file.name;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
-        } catch (err) {
-          showToast(err?.message || 'Download failed', 'error');
+      const rowsHtml = shownItems.map((it) => {
+        const btns = `<button type="button" class="ci-resource-btn-sm ci-res-try-attach" data-hash="${CapsuleUtils.sanitize(it.hash)}" data-name="${CapsuleUtils.sanitize(it.name)}">Attach</button><button type="button" class="ci-resource-btn-sm ci-res-download" data-hash="${CapsuleUtils.sanitize(it.hash)}" data-name="${CapsuleUtils.sanitize(it.name)}">Download</button>`;
+        return `<div class="ci-res-banner-row" data-hash="${CapsuleUtils.sanitize(it.hash)}" data-name="${CapsuleUtils.sanitize(it.name)}"><span class="ci-res-banner-name">${CapsuleUtils.sanitize(it.name)}</span><span class="ci-res-banner-actions">${btns}</span></div>`;
+      }).join('');
+
+      banner.innerHTML = `
+        <div class="ci-res-banner-head">
+          <span class="ci-banner-text" style="font-weight:600;">Saved on this device:</span>
+          <button class="ci-banner-dismiss" id="ci-res-banner-close" aria-label="Dismiss banner">&times;</button>
+        </div>
+        <div class="ci-res-banner-list">${rowsHtml}</div>
+      `;
+      wrapper.appendChild(banner);
+
+      let offerHideTimer = setTimeout(() => {
+        banner.remove();
+      }, 15000);
+      const resetOfferTimer = () => {
+        if (offerHideTimer) clearTimeout(offerHideTimer);
+        offerHideTimer = setTimeout(() => { banner.remove(); }, 15000);
+      };
+      const removeBanner = () => {
+        if (offerHideTimer) {
+          clearTimeout(offerHideTimer);
+          offerHideTimer = null;
         }
-      });
-    });
+        banner.remove();
+      };
 
-    banner.querySelectorAll('.ci-res-try-attach').forEach((btn) => {
-      btn.addEventListener('click', async (e) => {
+      banner.querySelector('#ci-res-banner-close')?.addEventListener('click', (e) => {
         e.stopPropagation();
-        try {
-          const res = await attemptAttachFiles([{ hash: btn.dataset.hash, name: btn.dataset.name }]);
-          if (res.attemptedCount > 0) {
-            showToast(`Tried to attach ${btn.dataset.name}. If you do not see it in the chat, use Download and attach it manually.`, 'info');
-          } else {
-            showToast('Could not read file from device vault. Use Download instead.', 'error');
+        removeBanner();
+      });
+
+      banner.querySelectorAll('.ci-res-download').forEach((btn) => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          resetOfferTimer();
+          try {
+            const file = await fetchVaultFile(btn.dataset.hash, btn.dataset.name);
+            const url = URL.createObjectURL(file);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = file.name;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          } catch (err) {
+            showToast(err?.message || 'Download failed', 'error');
           }
-        } catch (err) {
-          showToast(err?.message || 'Re-attach failed', 'error');
-        }
+        });
       });
-    });
-    return true;
+
+      banner.querySelectorAll('.ci-res-try-attach').forEach((btn) => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          resetOfferTimer();
+          try {
+            const res = await attemptAttachFiles([{ hash: btn.dataset.hash, name: btn.dataset.name }]);
+            if (res.verified) {
+              showToast(`Attached ${btn.dataset.name}.`, 'success');
+            } else if (res.attemptedCount > 0 && res.verified === undefined) {
+              showToast(`Tried to attach ${btn.dataset.name}. If you do not see it in the chat, use Download and attach it manually.`, 'info');
+            } else {
+              showToast('Could not attach automatically. Use Download and attach it yourself.', 'info');
+            }
+          } catch (err) {
+            showToast(err?.message || 'Could not attach automatically. Use Download and attach it yourself.', 'error');
+          }
+        });
+      });
+      return true;
     } catch (_) {
       return false;
     }
@@ -3966,8 +3959,7 @@
         try {
           const res = await injectCapsuleById(message.capsuleId, {
             sourcePath: message.sourcePath || 'message-inject',
-            mode: message.mode,
-            tryAttach: !!message.tryAttach
+            mode: message.mode
           });
           sendResponse({
             ok: !!(res && res.ok),
