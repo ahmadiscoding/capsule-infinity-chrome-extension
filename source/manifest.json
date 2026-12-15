@@ -107,8 +107,19 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["assets/*", "shared/*", "lib/*"],
-      "matches": ["<all_urls>"]
+      "resources": ["assets/logo-64.png"],
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://claude.ai/*",
+        "https://gemini.google.com/*",
+        "https://chat.deepseek.com/*",
+        "https://copilot.microsoft.com/*",
+        "https://perplexity.ai/*",
+        "https://poe.com/*",
+        "https://www.phind.com/*",
+        "https://you.com/*",
+        "https://kagi.com/*"
+      ]
     }
   ],
   "content_security_policy": {
