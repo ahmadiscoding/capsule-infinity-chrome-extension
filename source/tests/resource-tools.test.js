@@ -250,6 +250,32 @@ async function runTest(name, fn) {
     assert.strictEqual(outlineBm[1].ref, 'p17');
   });
 
+  await runTest('matchesSupportedSitePatterns matches supported AI URLs and rejects spoofed/other schemes', () => {
+    const patterns = [
+      'https://chatgpt.com/*',
+      'https://claude.ai/*',
+      'https://gemini.google.com/*',
+      'https://chat.deepseek.com/*',
+      'https://copilot.microsoft.com/*',
+      'https://perplexity.ai/*',
+      'https://poe.com/*',
+      'https://www.phind.com/*',
+      'https://you.com/*',
+      'https://kagi.com/*'
+    ];
+    assert.strictEqual(RT.matchesSupportedSitePatterns(patterns, 'https://chatgpt.com/'), true);
+    assert.strictEqual(RT.matchesSupportedSitePatterns(patterns, 'https://chatgpt.com/c/abc'), true);
+    assert.strictEqual(RT.matchesSupportedSitePatterns(patterns, 'https://claude.ai/new'), true);
+    assert.strictEqual(RT.matchesSupportedSitePatterns(patterns, 'https://claude.ai/chat/abc'), true);
+    assert.strictEqual(RT.matchesSupportedSitePatterns(patterns, 'https://gemini.google.com/app'), true);
+    assert.strictEqual(RT.matchesSupportedSitePatterns(patterns, 'https://gemini.google.com/app/abc'), true);
+    assert.strictEqual(RT.matchesSupportedSitePatterns(patterns, 'https://chat.deepseek.com/'), true);
+    assert.strictEqual(RT.matchesSupportedSitePatterns(patterns, 'https://example.com/'), false);
+    assert.strictEqual(RT.matchesSupportedSitePatterns(patterns, 'https://chatgpt.com.evil.com/'), false);
+    assert.strictEqual(RT.matchesSupportedSitePatterns(patterns, 'chrome://extensions'), false);
+    assert.strictEqual(RT.matchesSupportedSitePatterns(patterns, 'http://chatgpt.com/'), false);
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 })();

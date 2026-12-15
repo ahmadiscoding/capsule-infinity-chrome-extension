@@ -205,22 +205,27 @@ const CapsuleUtils = {
     window.open(url, "_blank");
   },
   detectPlatform() { const u=window.location.href; if(u.includes('chatgpt.com'))return'chatgpt';if(u.includes('claude.ai'))return'claude';if(u.includes('gemini.google.com'))return'gemini';if(u.includes('deepseek.com'))return'deepseek';if(u.includes('mail.google.com'))return'gmail';if(u.includes('copilot.microsoft.com'))return'copilot';if(u.includes('perplexity.ai'))return'perplexity';if(u.includes('poe.com'))return'poe';if(u.includes('phind.com'))return'phind';if(u.includes('you.com'))return'you';if(u.includes('kagi.com'))return'kagi';return'unknown'; },
-  isSupportedAISiteUrl(url) {
-    if (!url || typeof url !== 'string') return false;
+  getSupportedAISitePatterns() {
+    const patterns = [];
     try {
       const manifest = chrome?.runtime?.getManifest ? chrome.runtime.getManifest() : null;
       const scripts = Array.isArray(manifest?.content_scripts) ? manifest.content_scripts : [];
-      const patterns = [];
       for (const entry of scripts) {
         if (Array.isArray(entry.js) && entry.js.some((p) => p.endsWith('generic.js')) && Array.isArray(entry.matches)) {
-          patterns.push(...entry.matches);
+          for (const m of entry.matches) {
+            if (!patterns.includes(m)) patterns.push(m);
+          }
         }
       }
-      for (const pat of patterns) {
-        const escaped = pat.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-        if (new RegExp(`^${escaped}$`).test(url)) return true;
-      }
     } catch (_) {}
+    return patterns;
+  },
+  isSupportedAISiteUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    const patterns = this.getSupportedAISitePatterns();
+    if (typeof CapsuleResourceTools !== 'undefined' && typeof CapsuleResourceTools.matchesSupportedSitePatterns === 'function') {
+      return CapsuleResourceTools.matchesSupportedSitePatterns(patterns, url);
+    }
     return false;
   },
   async useCapsuleInChat(capsuleId, anchorEl, showToastFn) {
@@ -239,47 +244,92 @@ const CapsuleUtils = {
     const mode = hasPack ? await this.chooseCopyMode(anchorEl, capsule) : 'context';
     if (!mode) return false;
 
-    let sent = false;
+    const patterns = this.getSupportedAISitePatterns();
+    let targetTab = null;
+    let fallbackReason = 'no-tab';
     try {
-      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      if (tab?.id && tab?.url && this.isSupportedAISiteUrl(tab.url)) {
-        sent = await new Promise((resolve) => {
-          chrome.tabs.sendMessage(
-            tab.id,
-            { type: 'INJECT_CAPSULE', capsuleId: capsule.id, mode, tryAttach: true, sourcePath: 'use-in-chat' },
-            (resp) => {
-              if (chrome.runtime.lastError || resp?.error) resolve(false);
-              else resolve(true);
-            }
+      const curTabs = await chrome.tabs.query({ active: true, currentWindow: true });
+      const curActive = Array.isArray(curTabs) && curTabs.length > 0 ? curTabs[0] : null;
+      const curWindowId = curActive?.windowId;
+      if (curActive?.id && curActive?.url && this.isSupportedAISiteUrl(curActive.url)) {
+        targetTab = curActive;
+      } else {
+        fallbackReason = curActive ? 'unsupported-url' : 'no-tab';
+        if (patterns.length > 0) {
+          const matchingTabs = await chrome.tabs.query({ url: patterns });
+          const activeMatches = (Array.isArray(matchingTabs) ? matchingTabs : []).filter(
+            (t) => t && t.id && t.active && t.url && this.isSupportedAISiteUrl(t.url)
           );
-        });
+          if (activeMatches.length > 0) {
+            targetTab = activeMatches.find((t) => curWindowId != null && t.windowId === curWindowId) || activeMatches[0];
+          }
+        }
       }
-    } catch (_) {
-      sent = false;
+    } catch (qErr) {
+      fallbackReason = 'query-error:' + String(qErr?.message || qErr || '').slice(0, 80);
     }
 
-    if (sent) {
-      toast('Sent to chat!', 'success');
+    const copyFallback = async (reasonObj, toastMessage, toastType = 'info') => {
+      const copyText = this.formatCapsuleForClipboard(capsule, { includeResources: mode === 'both' });
+      await this.copyToClipboard(copyText);
+      if (typeof ciLog === 'function') {
+        ciLog('use-in-chat-fallback', {
+          capsuleId: String(capsule.id || '').slice(0, 8),
+          mode,
+          ...reasonObj
+        });
+      }
+      toast(toastMessage, toastType);
+      return true;
+    };
+
+    if (!targetTab) {
+      return copyFallback(
+        { reason: fallbackReason },
+        'Open a supported AI chat to insert it directly. Copied instead.',
+        'info'
+      );
+    }
+
+    const { resp, sendError } = await new Promise((resolve) => {
+      try {
+        chrome.tabs.sendMessage(
+          targetTab.id,
+          { type: 'INJECT_CAPSULE', capsuleId: capsule.id, mode, tryAttach: true, sourcePath: 'use-in-chat' },
+          (r) => {
+            if (chrome.runtime.lastError) {
+              resolve({ resp: null, sendError: chrome.runtime.lastError.message || 'sendMessage failed' });
+            } else {
+              resolve({ resp: r || null, sendError: null });
+            }
+          }
+        );
+      } catch (err) {
+        resolve({ resp: null, sendError: err?.message || 'sendMessage threw' });
+      }
+    });
+
+    if (sendError) {
+      const needsRefresh = /Receiving end does not exist|Could not establish connection/i.test(sendError);
+      return copyFallback(
+        { reason: 'send-error', sendError: String(sendError).slice(0, 120) },
+        needsRefresh
+          ? 'Refresh the chat page once, then try again (the extension was updated). Copied instead.'
+          : 'Could not insert here. Copied. Press Ctrl+V in the chat.',
+        'info'
+      );
+    }
+
+    if (resp && resp.ok === true) {
+      toast('Inserted into the chat.', 'success');
       return true;
     }
 
-    const copyText = this.formatCapsuleForClipboard(capsule, { includeResources: mode === 'both' });
-    await this.copyToClipboard(copyText);
-    if (typeof ciLog === 'function') {
-      ciLog('inject', {
-        path: 'use-in-chat-fallback-copy',
-        capsuleId: String(capsule.id || '').slice(0, 8),
-        includeSummary: mode === 'both',
-        packLen: (capsule.resourcePack || '').length,
-        idsCount: (capsule.resourceIds || []).length,
-        detectedCount: (capsule.resourcesDetected || []).length,
-        composeUsed: typeof CapsuleResourceTools !== 'undefined',
-        bannerShown: false,
-        reason: 'no-supported-tab-copied'
-      });
-    }
-    toast('Open a supported AI chat to insert it directly. Copied instead.', 'info');
-    return true;
+    return copyFallback(
+      { reason: 'handler-false', handlerReason: String(resp?.reason || 'unknown').slice(0, 80), method: String(resp?.method || '') },
+      'Could not insert here. Copied. Press Ctrl+V in the chat.',
+      'info'
+    );
   },
   async copyToClipboard(text) { try{await navigator.clipboard.writeText(text);return true;}catch{const ta=document.createElement('textarea');ta.value=text;ta.style.cssText='position:fixed;left:-9999px';document.body.appendChild(ta);ta.select();document.execCommand('copy');document.body.removeChild(ta);return true;} }
 };

@@ -441,7 +441,7 @@
     if (!capsule) {
       if (typeof ciLog === 'function') ciLog('inject', { path: sourcePath, capsuleId: String(id || '').slice(0, 8), includeSummary: false, packLen: 0, idsCount: 0, detectedCount: 0, composeUsed: false, bannerShown: false, reason: 'capsule-not-found' });
       showToast('Capsule not found', 'error');
-      return;
+      return { ok: false, reason: 'capsule-not-found' };
     }
 
     const hasLocalPack = !!(capsule.resourcePack && String(capsule.resourcePack).trim());
@@ -460,7 +460,7 @@
         const chosen = await showInPageModeChooserBanner(capsule);
         if (!chosen) {
           if (typeof ciLog === 'function') ciLog('inject', { path: sourcePath, capsuleId: String(capsule.id || id || '').slice(0, 8), includeSummary: false, packLen: (capsule.resourcePack || '').length, idsCount: (capsule.resourceIds || []).length, detectedCount: (capsule.resourcesDetected || []).length, composeUsed: false, bannerShown: false, reason: 'chooser-cancelled' });
-          return;
+          return { ok: false, reason: 'chooser-cancelled' };
         }
         effectiveIncludeSummary = chosen === 'both';
       } else {
@@ -488,7 +488,7 @@
       const hasRes = (capsule.resourceIds?.length > 0) || (capsule.resourcesDetected?.length > 0);
       const fallbackBanner = hasRes ? await showResourceReminderBanner(capsule) : false;
       if (typeof ciLog === 'function') ciLog('inject', { path: sourcePath, capsuleId: String(capsule.id || id || '').slice(0, 8), includeSummary: effectiveIncludeSummary, packLen: (capsule.resourcePack || '').length, idsCount: (capsule.resourceIds || []).length, detectedCount: (capsule.resourcesDetected || []).length, composeUsed: canCompose, bannerShown: fallbackBanner, reason: 'no-input-fallback-copied' });
-      return;
+      return { ok: false, method: 'clipboard', reason: 'no-input-fallback-copied' };
     }
 
     // Inject based on input type
@@ -3819,13 +3819,23 @@
       return false;
     }
     if (message.type === 'INJECT_CAPSULE') {
-      injectCapsuleById(message.capsuleId, {
-        sourcePath: message.sourcePath || 'message-inject',
-        mode: message.mode,
-        tryAttach: !!message.tryAttach
-      });
-      sendResponse({ ok: true });
-      return false;
+      (async () => {
+        try {
+          const res = await injectCapsuleById(message.capsuleId, {
+            sourcePath: message.sourcePath || 'message-inject',
+            mode: message.mode,
+            tryAttach: !!message.tryAttach
+          });
+          sendResponse({
+            ok: !!(res && res.ok),
+            ...(res?.method ? { method: res.method } : {}),
+            ...(res?.reason ? { reason: res.reason } : {})
+          });
+        } catch (err) {
+          sendResponse({ ok: false, reason: String(err?.message || 'inject-exception').slice(0, 80) });
+        }
+      })();
+      return true;
     }
   });
 

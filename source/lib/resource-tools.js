@@ -607,6 +607,52 @@ const CapsuleResourceTools = {
       section += `\n\nUnreadable files (contents not available):\n${unreadable.map((r) => `- ${r.name || 'unknown'}`).join('\n')}`;
     }
     return base + section;
+  },
+
+  matchesSupportedSitePatterns(patterns, url) {
+    if (!Array.isArray(patterns) || patterns.length === 0 || !url || typeof url !== 'string') {
+      return false;
+    }
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch (_) {
+      return false;
+    }
+    const urlScheme = parsed.protocol.replace(/:$/, '').toLowerCase();
+    const urlHost = (parsed.hostname || '').toLowerCase();
+    if (!urlHost) return false;
+    const urlPathAndQuery = (parsed.pathname || '/') + (parsed.search || '');
+
+    for (const pat of patterns) {
+      if (typeof pat !== 'string') continue;
+      const m = pat.match(/^(\*|https?|ftp):\/\/(\*|\*\.[^/*]+|[^/*]+)(\/.*)$/i);
+      if (!m) continue;
+      const patScheme = m[1].toLowerCase();
+      const patHost = m[2].toLowerCase();
+      const patPath = m[3];
+
+      if (patScheme === '*') {
+        if (urlScheme !== 'http' && urlScheme !== 'https') continue;
+      } else if (urlScheme !== patScheme) {
+        continue;
+      }
+
+      if (patHost === '*') {
+        // any host allowed
+      } else if (patHost.startsWith('*.')) {
+        const domain = patHost.slice(2);
+        if (urlHost !== domain && !urlHost.endsWith('.' + domain)) continue;
+      } else if (urlHost !== patHost) {
+        continue;
+      }
+
+      const pathRegexStr = '^' + patPath.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$';
+      if (new RegExp(pathRegexStr).test(urlPathAndQuery)) {
+        return true;
+      }
+    }
+    return false;
   }
 };
 
