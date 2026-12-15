@@ -20,10 +20,52 @@ const GEMINI_DAILY_CAP = 500;
 const GROQ_DAILY_CAP = 2000;
 
 // Provider call timeout & overall deadline guards (client aborts at 40s)
-const PROVIDER_TIMEOUT_MS = 16000;
+const PRIMARY_ATTEMPT_TIMEOUT_MS = 9000;
+const FALLBACK_ATTEMPT_TIMEOUT_MS = 12000;
+const MIN_ATTEMPT_REMAINING_MS = 4000;
+const FALLBACK_RESERVE_MS = 16000;
 const MAX_ATTEMPTS_PER_PROVIDER = 3;
-const OVERALL_DEADLINE_MS = 33000;
-const PRIMARY_BUDGET_MS = 20000;
+const OVERALL_DEADLINE_MS = 35000;
+const PRIMARY_BUDGET_MS = 19000;
+
+const EXCLUDED_MODEL_SUBSTRINGS = [
+  "tts", "audio", "image", "imagen", "veo", "live", "embedding", "embed",
+  "aqa", "vision-only", "robotics", "computer-use", "whisper", "guard",
+  "safeguard", "orpheus", "playai", "preview", "exp", "thinking",
+  "deep-research", "compound"
+];
+const GEMINI_PREFERRED_FAMILIES = [
+  "gemini-2.5-flash-lite", "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-flash-latest"
+];
+const GROQ_PREFERRED_FAMILIES = [
+  "gpt-oss-120b", "llama-3.3-70b", "llama-3.1-8b"
+];
+
+function isAllowedModelId(id: string): boolean {
+  const lower = id.toLowerCase();
+  return !EXCLUDED_MODEL_SUBSTRINGS.some((sub) => lower.includes(sub));
+}
+
+function rankModels(ids: string[], preferredFamilies: string[]): string[] {
+  const rankOf = (id: string) => {
+    const lower = id.toLowerCase();
+    const idx = preferredFamilies.findIndex((fam) => lower.includes(fam));
+    return idx === -1 ? preferredFamilies.length : idx;
+  };
+  return [...ids].sort((a, b) => rankOf(a) - rankOf(b));
+}
+
+function formatProviderError(rawText: string, maxLen = 300): string {
+  try {
+    const parsed = JSON.parse(rawText);
+    const errObj = parsed?.error || parsed;
+    const code = errObj?.code ? `[${errObj.code}] ` : "";
+    const msg = typeof errObj?.message === "string" ? errObj.message : rawText;
+    return `${code}${msg}`.replace(/\s+/g, " ").trim().slice(0, maxLen);
+  } catch {
+    return String(rawText || "").replace(/\s+/g, " ").trim().slice(0, maxLen);
+  }
+}
 
 // ============================================================
 // DYNAMIC SELF-HEALING LIVE MODEL DISCOVERY ENGINE
@@ -86,26 +128,19 @@ async function getLiveGeminiModels(deadlineMs: number): Promise<string[]> {
         const discovered = data.models
           .filter((m: any) => {
             const name = (m.name || "").replace("models/", "");
-            const methods = m.supportedGenerationMethods || [];
-            const isText = methods.includes("generateContent");
-            const isEmbedding = name.includes("embedding") || name.includes("aqa") || name.includes("transcribe");
-            return isText && !isEmbedding;
+            const methods = m.supportedGenerationMethods;
+            if (Array.isArray(methods) && !methods.includes("generateContent")) return false;
+            return Boolean(name) && isAllowedModelId(name);
           })
           .map((m: any) => (m.name || "").replace("models/", ""))
           .filter(Boolean);
 
         if (discovered.length > 0) {
-          // Sort flash models first for maximum speed and token efficiency
-          discovered.sort((a: string, b: string) => {
-            const aFlash = a.includes("flash") ? 1 : 0;
-            const bFlash = b.includes("flash") ? 1 : 0;
-            return bFlash - aFlash;
-          });
-
-          console.log(`🌌 [Live Model Discovery] Found ${discovered.length} active Gemini models:`, discovered.slice(0, 5).join(", "));
-          modelCache.gemini.models = discovered;
+          const ordered = rankModels(discovered, GEMINI_PREFERRED_FAMILIES);
+          console.log(`🌌 [Live Model Discovery] Found ${ordered.length} active Gemini models:`, ordered.slice(0, 5).join(", "));
+          modelCache.gemini.models = ordered;
           modelCache.gemini.lastFetched = now;
-          return discovered;
+          return ordered;
         }
       }
     }
@@ -141,24 +176,17 @@ async function getLiveGroqModels(deadlineMs: number): Promise<string[]> {
         const discovered = data.data
           .filter((m: any) => {
             const id = m.id || "";
-            const isAudio = id.includes("whisper") || id.includes("guard");
-            return m.active !== false && !isAudio;
+            return m.active !== false && Boolean(id) && isAllowedModelId(id);
           })
           .map((m: any) => m.id)
           .filter(Boolean);
 
         if (discovered.length > 0) {
-          // Prioritize versatile and instant models
-          discovered.sort((a: string, b: string) => {
-            const aScore = a.includes("instant") || a.includes("versatile") ? 2 : (a.includes("gpt-oss") ? 1 : 0);
-            const bScore = b.includes("instant") || b.includes("versatile") ? 2 : (b.includes("gpt-oss") ? 1 : 0);
-            return bScore - aScore;
-          });
-
-          console.log(`🎰 [Live Model Discovery] Found ${discovered.length} active Groq models:`, discovered.slice(0, 5).join(", "));
-          modelCache.groq.models = discovered;
+          const ordered = rankModels(discovered, GROQ_PREFERRED_FAMILIES);
+          console.log(`🎰 [Live Model Discovery] Found ${ordered.length} active Groq models:`, ordered.slice(0, 5).join(", "));
+          modelCache.groq.models = ordered;
           modelCache.groq.lastFetched = now;
-          return discovered;
+          return ordered;
         }
       }
     }
@@ -273,7 +301,7 @@ async function callGeminiWithModel(transcript: string, model: string, timeoutMs:
     if (!response.ok) {
       const errText = await response.text();
       const status = response.status;
-      const err = new Error(`Gemini HTTP ${status} [${model}]: ${errText}`);
+      const err = new Error(formatProviderError(errText));
       (err as any).status = status;
       throw err;
     }
@@ -289,27 +317,28 @@ async function callGeminiWithModel(transcript: string, model: string, timeoutMs:
 }
 
 // Call Gemini iterating through at most MAX_ATTEMPTS_PER_PROVIDER models within deadlineMs
-async function callGemini(transcript: string, deadlineMs: number, requestStartMs: number): Promise<{ capsule: any; modelUsed: string }> {
+async function callGemini(transcript: string, deadlineMs: number, requestStartMs: number, maxAttemptTimeoutMs: number): Promise<{ capsule: any; modelUsed: string }> {
   if (!GEMINI_API_KEY) throw new Error("Gemini API key not configured");
 
   const models = (await getLiveGeminiModels(deadlineMs)).slice(0, MAX_ATTEMPTS_PER_PROVIDER);
   let lastError: any = null;
   for (let i = 0; i < models.length; i++) {
     const remainingMs = deadlineMs - Date.now();
-    if (remainingMs < 3000) {
-      console.warn(`⏱️ [Timing] Gemini stopping: remaining=${remainingMs}ms (<3000ms)`);
+    if (remainingMs < MIN_ATTEMPT_REMAINING_MS) {
+      console.warn(`⏱️ [Timing] Gemini stopping: remaining=${remainingMs}ms (<${MIN_ATTEMPT_REMAINING_MS}ms)`);
       break;
     }
     const model = models[i];
-    const timeoutMs = Math.min(PROVIDER_TIMEOUT_MS, remainingMs);
+    const timeoutMs = Math.min(maxAttemptTimeoutMs, remainingMs);
     console.log(`⏱️ [Timing] provider=gemini model=${model} attempt=${i + 1}/${models.length} elapsed=${Date.now() - requestStartMs}ms remaining=${remainingMs}ms timeout=${timeoutMs}ms`);
+    const attemptStart = Date.now();
     try {
       const capsule = await callGeminiWithModel(transcript, model, timeoutMs);
       console.log(`✨ [Gemini] Model "${model}" completed in ${Date.now() - requestStartMs}ms total.`);
       return { capsule, modelUsed: model };
     } catch (err: any) {
       lastError = err;
-      console.warn(`⚠️ [Gemini] Model "${model}" failed (${err.message}).`);
+      console.warn(`⚠️ [Attempt] provider=gemini model=${model} status=${err?.status ?? "err"} elapsed=${Date.now() - attemptStart}ms err="${String(err?.message || err).slice(0, 300)}"`);
     }
   }
   throw lastError || new Error("Gemini models exhausted or deadline reached");
@@ -342,7 +371,7 @@ async function callGroqWithModel(transcript: string, model: string, timeoutMs: n
     if (!response.ok) {
       const errText = await response.text();
       const status = response.status;
-      const err = new Error(`Groq HTTP ${status} [${model}]: ${errText}`);
+      const err = new Error(formatProviderError(errText));
       (err as any).status = status;
       throw err;
     }
@@ -358,27 +387,28 @@ async function callGroqWithModel(transcript: string, model: string, timeoutMs: n
 }
 
 // Call Groq iterating through at most MAX_ATTEMPTS_PER_PROVIDER models within deadlineMs
-async function callGroq(transcript: string, deadlineMs: number, requestStartMs: number): Promise<{ capsule: any; modelUsed: string }> {
+async function callGroq(transcript: string, deadlineMs: number, requestStartMs: number, maxAttemptTimeoutMs: number): Promise<{ capsule: any; modelUsed: string }> {
   if (!GROQ_API_KEY) throw new Error("Groq API key not configured");
 
   const models = (await getLiveGroqModels(deadlineMs)).slice(0, MAX_ATTEMPTS_PER_PROVIDER);
   let lastError: any = null;
   for (let i = 0; i < models.length; i++) {
     const remainingMs = deadlineMs - Date.now();
-    if (remainingMs < 3000) {
-      console.warn(`⏱️ [Timing] Groq stopping: remaining=${remainingMs}ms (<3000ms)`);
+    if (remainingMs < MIN_ATTEMPT_REMAINING_MS) {
+      console.warn(`⏱️ [Timing] Groq stopping: remaining=${remainingMs}ms (<${MIN_ATTEMPT_REMAINING_MS}ms)`);
       break;
     }
     const model = models[i];
-    const timeoutMs = Math.min(PROVIDER_TIMEOUT_MS, remainingMs);
+    const timeoutMs = Math.min(maxAttemptTimeoutMs, remainingMs);
     console.log(`⏱️ [Timing] provider=groq model=${model} attempt=${i + 1}/${models.length} elapsed=${Date.now() - requestStartMs}ms remaining=${remainingMs}ms timeout=${timeoutMs}ms`);
+    const attemptStart = Date.now();
     try {
       const capsule = await callGroqWithModel(transcript, model, timeoutMs);
       console.log(`✅ [Groq] Model "${model}" completed in ${Date.now() - requestStartMs}ms total.`);
       return { capsule, modelUsed: model };
     } catch (err: any) {
       lastError = err;
-      console.warn(`⚠️ [Groq] Model "${model}" failed (${err.message}).`);
+      console.warn(`⚠️ [Attempt] provider=groq model=${model} status=${err?.status ?? "err"} elapsed=${Date.now() - attemptStart}ms err="${String(err?.message || err).slice(0, 300)}"`);
     }
   }
   throw lastError || new Error("Groq models exhausted or deadline reached");
@@ -536,55 +566,60 @@ serve(async (req: Request) => {
       const fallbackProvider: "gemini" | "groq" = preferredProvider === "gemini" ? "groq" : "gemini";
       console.log(`🧠 [Router] ${wordCount} words (${isTech ? "technical" : "conversational"}) -> Primary: ${preferredProvider}, Fallback: ${fallbackProvider}`);
 
-      const recordDailyUsage = (provider: string) => {
-        supabaseAdmin.rpc("increment_provider_daily", { p_provider: provider, p_date: today }).catch(() => {});
+      const recordDailyUsage = async (provider: string) => {
+        try {
+          const { error } = await supabaseAdmin.rpc("increment_provider_daily", { p_provider: provider, p_date: today });
+          if (error) console.warn("[DailyCap] increment_provider_daily failed:", error.message);
+        } catch (e) {
+          console.warn("[DailyCap] increment_provider_daily exception:", String(e));
+        }
       };
 
       let resultCapsule: any = null;
       let servedBy: string = preferredProvider;
 
-      // Step A: Primary provider (capped at ~20s of the 33s overall deadline)
-      const primaryDeadlineMs = Math.min(overallDeadlineMs, Date.now() + PRIMARY_BUDGET_MS);
+      // Step A: Primary provider (reserves at least FALLBACK_RESERVE_MS for failover)
+      const primaryDeadlineMs = Math.min(overallDeadlineMs - FALLBACK_RESERVE_MS, Date.now() + PRIMARY_BUDGET_MS);
       try {
         if (preferredProvider === "gemini" && geminiAllowed) {
-          const res = await callGemini(transcript, primaryDeadlineMs, requestStartMs);
+          const res = await callGemini(transcript, primaryDeadlineMs, requestStartMs, PRIMARY_ATTEMPT_TIMEOUT_MS);
           resultCapsule = res.capsule;
           servedBy = `gemini (${res.modelUsed})`;
-          recordDailyUsage("gemini");
+          await recordDailyUsage("gemini");
         } else if (preferredProvider === "groq" && groqAllowed) {
-          const res = await callGroq(transcript, primaryDeadlineMs, requestStartMs);
+          const res = await callGroq(transcript, primaryDeadlineMs, requestStartMs, PRIMARY_ATTEMPT_TIMEOUT_MS);
           resultCapsule = res.capsule;
           servedBy = `groq (${res.modelUsed})`;
-          recordDailyUsage("groq");
+          await recordDailyUsage("groq");
         }
       } catch (primaryErr: any) {
         console.warn(`💥 [Router] Primary (${preferredProvider}) failed: ${primaryErr.message}`);
       }
 
-      // Step B: Fallback provider (uses remaining overall deadline, minimum 3s)
+      // Step B: Fallback provider (uses remaining overall deadline, minimum 4s)
       const remainingForFallback = overallDeadlineMs - Date.now();
-      if (!resultCapsule && remainingForFallback >= 3000) {
+      if (!resultCapsule && remainingForFallback >= MIN_ATTEMPT_REMAINING_MS) {
         const fallbackAllowed = fallbackProvider === "gemini" ? geminiAllowed : groqAllowed;
         if (fallbackAllowed) {
           console.log(`🔄 [Failover] Engaging ${fallbackProvider} with remaining=${remainingForFallback}ms...`);
           try {
             if (fallbackProvider === "gemini") {
-              const res = await callGemini(transcript, overallDeadlineMs, requestStartMs);
+              const res = await callGemini(transcript, overallDeadlineMs, requestStartMs, FALLBACK_ATTEMPT_TIMEOUT_MS);
               resultCapsule = res.capsule;
               servedBy = `gemini (${res.modelUsed})`;
-              recordDailyUsage("gemini");
+              await recordDailyUsage("gemini");
             } else {
-              const res = await callGroq(transcript, overallDeadlineMs, requestStartMs);
+              const res = await callGroq(transcript, overallDeadlineMs, requestStartMs, FALLBACK_ATTEMPT_TIMEOUT_MS);
               resultCapsule = res.capsule;
               servedBy = `groq (${res.modelUsed})`;
-              recordDailyUsage("groq");
+              await recordDailyUsage("groq");
             }
           } catch (fallbackErr: any) {
             console.warn(`💥 [Failover] Alternative (${fallbackProvider}) failed: ${fallbackErr.message}`);
           }
         }
       } else if (!resultCapsule) {
-        console.warn(`⏱️ [Timing] Skipping fallback: remaining=${remainingForFallback}ms (<3000ms)`);
+        console.warn(`⏱️ [Timing] Skipping fallback: remaining=${remainingForFallback}ms (<${MIN_ATTEMPT_REMAINING_MS}ms)`);
       }
 
       if (!resultCapsule) {
