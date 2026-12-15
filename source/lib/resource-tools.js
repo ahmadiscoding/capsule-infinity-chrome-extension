@@ -601,12 +601,100 @@ const CapsuleResourceTools = {
       || (resourcePack && String(resourcePack).trim())
       || 'Resource summary is not available on this device.';
 
-    const unreadable = (Array.isArray(resourcesDetected) ? resourcesDetected : []).filter((r) => r && r.readable === false);
+    const cleanedDetected = this.cleanAttachmentList(Array.isArray(resourcesDetected) ? resourcesDetected : []);
+    const unreadable = cleanedDetected.filter((r) => r && r.readable === false);
     let section = `\n\n---\n\n## RESOURCES\n\n${body}`;
     if (unreadable.length > 0 && !body.includes('## Files not readable')) {
       section += `\n\nUnreadable files (contents not available):\n${unreadable.map((r) => `- ${r.name || 'unknown'}`).join('\n')}`;
     }
     return base + section;
+  },
+
+  isRealFileName(name, size, inVault = false) {
+    if (typeof name !== 'string') return false;
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    if (/#file_|file-service:\/\/|sediment:\/\/|asset_pointer/i.test(trimmed)) return false;
+    const base = trimmed.split(/[\\/]/).pop().trim();
+    if (!base) return false;
+    if (/^(?:[0-9a-f]{6,}#)?file[-_][0-9a-f]{8,}/i.test(trimmed) || /^(?:[0-9a-f]{6,}#)?file[-_][0-9a-f]{8,}/i.test(base)) {
+      return false;
+    }
+    if (/^[0-9a-f-]{16,}$/i.test(trimmed) || /^[0-9a-f-]{16,}$/i.test(base)) {
+      return false;
+    }
+    const lowerBase = base.toLowerCase();
+    const isSpecialNoExt = lowerBase === 'makefile' || lowerBase === 'dockerfile';
+    const hasValidExt = /^.+\.[a-z0-9]{1,8}$/i.test(base);
+    if (!hasValidExt && !isSpecialNoExt && !inVault) {
+      return false;
+    }
+    return true;
+  },
+
+  cleanAttachmentList(list, vaultHits = null) {
+    if (!Array.isArray(list) || list.length === 0) return [];
+    const hitSet = vaultHits instanceof Set
+      ? vaultHits
+      : (Array.isArray(vaultHits) ? new Set(vaultHits) : null);
+
+    const checkInVault = (item) => {
+      if (!item) return false;
+      if (item.inVault === true || item.savedOnDevice === true) return true;
+      if (hitSet) {
+        if (item.hash && hitSet.has(item.hash)) return true;
+        const lower = typeof item.name === 'string' ? item.name.trim().toLowerCase() : '';
+        if (lower && hitSet.has(lower)) return true;
+      }
+      return false;
+    };
+
+    const scoreItem = (item, inV) => {
+      let s = 0;
+      if (item.hash) s += 4;
+      if (Number(item.size) > 0) s += 2;
+      if (inV || item.readable) s += 1;
+      return s;
+    };
+
+    const kept = [];
+    for (const raw of list) {
+      if (!raw || typeof raw !== 'object') continue;
+      const inV = checkInVault(raw);
+      if (!this.isRealFileName(raw.name, raw.size, inV)) continue;
+      const cleanName = raw.name.trim();
+      const lower = cleanName.toLowerCase();
+      const sz = Number(raw.size) > 0 ? Number(raw.size) : 0;
+      const candidate = { ...raw, name: cleanName };
+      const candScore = scoreItem(candidate, inV);
+
+      const matchIdx = kept.findIndex((entry) => {
+        if (entry._lower !== lower) return false;
+        if (entry._sz === sz) return true;
+        if (entry._sz === 0 || sz === 0) return true;
+        return false;
+      });
+
+      if (matchIdx === -1) {
+        kept.push({ item: candidate, _lower: lower, _sz: sz, _score: candScore });
+      } else {
+        const prev = kept[matchIdx];
+        const primary = candScore > prev._score ? candidate : prev.item;
+        const secondary = candScore > prev._score ? prev.item : candidate;
+        const merged = {
+          ...secondary,
+          ...primary,
+          size: Number(primary.size) > 0 ? Number(primary.size) : (Number(secondary.size) > 0 ? Number(secondary.size) : (primary.size || 0)),
+          ...(primary.hash || secondary.hash ? { hash: primary.hash || secondary.hash } : {}),
+          ...(primary.readable || secondary.readable ? { readable: !!(primary.readable || secondary.readable) } : {})
+        };
+        const mergedSz = Number(merged.size) > 0 ? Number(merged.size) : 0;
+        const mergedScore = scoreItem(merged, checkInVault(merged));
+        kept[matchIdx] = { item: merged, _lower: lower, _sz: mergedSz, _score: mergedScore };
+      }
+    }
+
+    return kept.map((k) => k.item);
   },
 
   matchesSupportedSitePatterns(patterns, url) {

@@ -115,11 +115,14 @@
     }
 
     if (!best) return null;
-    const resIds = Array.isArray(best.resourceIds) ? best.resourceIds.filter(Boolean) : [];
-    const detected = Array.isArray(best.resourcesDetected) ? best.resourcesDetected : [];
+    const resIds = Array.isArray(best.resourceIds) ? Array.from(new Set(best.resourceIds.filter(Boolean))) : [];
+    const rawDetected = Array.isArray(best.resourcesDetected) ? best.resourcesDetected : [];
+    const rt = getResourceTools();
+    const detected = (rt && typeof rt.cleanAttachmentList === 'function')
+      ? rt.cleanAttachmentList(rawDetected, new Set(resIds))
+      : rawDetected;
     const packStr = (typeof best.resourcePack === 'string') ? best.resourcePack.trim() : '';
     const hasPack = packStr.length > 0;
-    const rt = getResourceTools();
     const packTokens = hasPack
       ? (rt && typeof rt.estimateTokens === 'function' ? rt.estimateTokens(packStr) : Math.ceil(packStr.length / 4))
       : 0;
@@ -129,7 +132,7 @@
       title: cleanChipTitle(best.title),
       createdAt: bestTs,
       platform: best.platform || 'unknown',
-      fileCount: resIds.length > 0 ? resIds.length : detected.length,
+      fileCount: detected.length > 0 ? detected.length : resIds.length,
       hasPack,
       packTokens
     };
@@ -640,9 +643,15 @@
     }
 
     const fullCap = capsules.find((c) => c && c.id === suggestion.id);
+    const rt = getResourceTools();
+    const rawDet = Array.isArray(fullCap?.resourcesDetected) ? fullCap.resourcesDetected : [];
+    const resIdsList = Array.isArray(fullCap?.resourceIds) ? fullCap.resourceIds.filter(Boolean) : [];
+    const cleanedDet = (rt && typeof rt.cleanAttachmentList === 'function')
+      ? rt.cleanAttachmentList(rawDet, new Set(resIdsList))
+      : rawDet;
     const hashes = Array.from(new Set([
-      ...(Array.isArray(fullCap?.resourceIds) ? fullCap.resourceIds : []),
-      ...(Array.isArray(fullCap?.resourcesDetected) ? fullCap.resourcesDetected.map((r) => r?.hash) : [])
+      ...resIdsList,
+      ...cleanedDet.map((r) => r?.hash)
     ].filter(Boolean)));
 
     const existing = await queryResourceHas(hashes);

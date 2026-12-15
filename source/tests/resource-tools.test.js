@@ -276,6 +276,39 @@ async function runTest(name, fn) {
     assert.strictEqual(RT.matchesSupportedSitePatterns(patterns, 'http://chatgpt.com/'), false);
   });
 
+  await runTest('isRealFileName and cleanAttachmentList filter junk pointers and dedupe real files', () => {
+    assert.strictEqual(RT.isRealFileName('ae709fa3da5fc02#file_00000000d3e48208aa5a2e759985abcd', 0, false), false);
+    assert.strictEqual(RT.isRealFileName('1fd6e2e3b8d76ff#file_0000000012345678abcdef', 1024, false), false);
+    assert.strictEqual(RT.isRealFileName('sediment://file_0000000012345678', 0, false), false);
+    assert.strictEqual(RT.isRealFileName('file-service://file-abcdef1234567890', 0, false), false);
+    assert.strictEqual(RT.isRealFileName('image_asset_pointer', 0, false), false);
+    assert.strictEqual(RT.isRealFileName('550e8400-e29b-41d4-a716-446655440000', 0, false), false);
+    assert.strictEqual(RT.isRealFileName('lab04.pdf', 0, false), true);
+    assert.strictEqual(RT.isRealFileName('Matplotlib.ipynb', 1200, false), true);
+    assert.strictEqual(RT.isRealFileName('riscv1.asm', 500, false), true);
+    assert.strictEqual(RT.isRealFileName('New Text Document(2).txt', 100, false), true);
+    assert.strictEqual(RT.isRealFileName('Makefile', 250, false), true);
+    assert.strictEqual(RT.isRealFileName('Dockerfile', 300, false), true);
+    assert.strictEqual(RT.isRealFileName('abc', 100, false), false);
+    assert.strictEqual(RT.isRealFileName('abc', 100, true), true);
+
+    const dirtyList = [
+      { name: 'ae709fa3da5fc02#file_00000000d3e48208aa5a2e759985abcd', type: 'image', size: 0, readable: false },
+      { name: 'lab04.pdf', type: 'pdf', size: 0, readable: false },
+      { name: 'LAB04.pdf', type: 'pdf', size: 84210, hash: 'hash_lab04', readable: true },
+      { name: '1fd6e2e3b8d76ff#file_0000000012345678abcdef', type: 'image', size: 0 },
+      { name: 'abc', type: 'text', size: 12 },
+      { name: 'notes_no_ext', type: 'text', size: 42, hash: 'vault_hash_1' }
+    ];
+    const cleaned = RT.cleanAttachmentList(dirtyList, new Set(['vault_hash_1', 'hash_lab04']));
+    assert.strictEqual(cleaned.length, 2);
+    assert.strictEqual(cleaned[0].name.toLowerCase(), 'lab04.pdf');
+    assert.strictEqual(cleaned[0].size, 84210);
+    assert.strictEqual(cleaned[0].hash, 'hash_lab04');
+    assert.strictEqual(cleaned[0].readable, true);
+    assert.strictEqual(cleaned[1].name, 'notes_no_ext');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 })();

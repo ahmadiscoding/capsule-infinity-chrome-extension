@@ -811,7 +811,16 @@ console.warn = function(...args) {
       });
       existingSet = new Set(resp.existing || []);
     }
-    const rowsHtml = detected.map((r) => {
+    const cleanDetected = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.cleanAttachmentList)
+      ? CapsuleResourceTools.cleanAttachmentList(detected, existingSet)
+      : detected;
+    const keptCount = capsule.linkFiles ? Array.from(new Set(resIds)).filter(h => existingSet.has(h)).length : 0;
+    if (cleanDetected.length === 0 && !capsule.includeSummary && keptCount === 0) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+    const rowsHtml = cleanDetected.map((r) => {
       const onDevice = r.hash && existingSet.has(r.hash);
       let status = '<span style="color:#94a3b8;">not on this device</span>';
       if (r.type === 'pdf' && r.parseStatus === 'scanned') {
@@ -833,7 +842,6 @@ console.warn = function(...args) {
         summaryLine = `<div style="margin-top:6px;color:#94a3b8;">Summary: not on this device</div>`;
       }
     }
-    const keptCount = capsule.linkFiles ? resIds.filter(h => existingSet.has(h)).length : 0;
     box.innerHTML = `<div style="font-weight:600;color:#e2e8f0;margin-bottom:6px;">Resources</div>${rowsHtml}${summaryLine}<div style="margin-top:4px;color:#94a3b8;">Original files kept on this device: ${keptCount}</div>`;
     box.style.display = 'block';
   }

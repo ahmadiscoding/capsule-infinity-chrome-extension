@@ -90,5 +90,23 @@ runTest('title cleaning strips wrappers/prefixes and caps at 28 chars with ellip
   assert.ok(!/^You said/i.test(cleaned), 'Speaker prefix should be stripped');
 });
 
+runTest('pickSuggestion filters junk asset pointers from resourcesDetected fileCount', () => {
+  const cap = {
+    id: 'cap-junk',
+    title: 'Lab 04 Review',
+    createdAt: NOW - 1000,
+    sourceUrl: 'https://chatgpt.com/c/abc',
+    resourceIds: ['hash-lab04'],
+    resourcesDetected: [
+      { name: 'lab04.pdf', type: 'pdf', size: 120000, hash: 'hash-lab04', readable: true },
+      { name: 'ae709fa3da5fc02#file_00000000d3e48208aa5a2e759985abcd', type: 'image', size: 0, readable: false },
+      { name: '1fd6e2e3b8d76ff#file_0000000012345678abcdef', type: 'image', size: 0, readable: false }
+    ]
+  };
+  const sug = NS.pickSuggestion({ capsules: [cap], state: {}, now: NOW, currentUrl: 'https://chatgpt.com/' });
+  assert.ok(sug);
+  assert.strictEqual(sug.fileCount, 1);
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

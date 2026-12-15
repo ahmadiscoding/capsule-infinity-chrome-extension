@@ -1025,20 +1025,52 @@
   // ============================================================
 
   // Platform API Parsers
+  let rejectedAttachmentShapeLogged = false;
+  function logRejectedAttachmentShapeOnce(source, rawObj) {
+    if (rejectedAttachmentShapeLogged || !rawObj || typeof rawObj !== 'object') return;
+    rejectedAttachmentShapeLogged = true;
+    if (typeof ciLog === 'function') {
+      const fields = {};
+      for (const k of Object.keys(rawObj).slice(0, 25)) {
+        const v = rawObj[k];
+        fields[k] = Array.isArray(v) ? 'array' : (v === null ? 'null' : typeof v);
+      }
+      ciLog('rejected-attachment-shape', { source, fields });
+    }
+  }
+
   const ChatGPTAdapter = {
     parse(data) {
       if (!data || !data.mapping) return null;
       const msgs = [];
-      const allAttachments = [];
+      let allAttachments = [];
+      const isReal = (name, size) => (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.isRealFileName)
+        ? CapsuleResourceTools.isRealFileName(name, size, false)
+        : !!(name && /\.[a-z0-9]{1,8}$/i.test(name));
 
       const extractAttachmentsFromMsg = (msg) => {
+        const role = msg?.author?.role || 'user';
+        if (role !== 'user') {
+          if (Array.isArray(msg?.content?.parts)) {
+            for (const p of msg.content.parts) {
+              if (p && typeof p === 'object' && p.content_type) {
+                logRejectedAttachmentShapeOnce(`chatgpt-${role}-part`, p);
+              }
+            }
+          }
+          return [];
+        }
         const atts = [];
         if (Array.isArray(msg?.metadata?.attachments)) {
           msg.metadata.attachments.forEach(att => {
             if (!att) return;
-            const name = att.name || att.file_name || 'Attachment';
+            const name = att.name || att.file_name || '';
             const type = att.mime_type || att.type || 'file';
             const size = att.size || att.file_size || 0;
+            if (!isReal(name, size)) {
+              logRejectedAttachmentShapeOnce('chatgpt-user-metadata-att', att);
+              return;
+            }
             atts.push({ name, type, size });
             if (!allAttachments.some(a => a.name === name && a.size === size)) {
               allAttachments.push({ name, type, size });
@@ -1047,12 +1079,8 @@
         }
         if (Array.isArray(msg?.content?.parts)) {
           msg.content.parts.forEach(p => {
-            if (p && typeof p === 'object' && p.content_type === 'image_asset_pointer') {
-              const name = p.asset_pointer ? p.asset_pointer.split('/').pop() : 'image.png';
-              atts.push({ name, type: 'image', size: p.size_bytes || 0 });
-              if (!allAttachments.some(a => a.name === name)) {
-                allAttachments.push({ name, type: 'image', size: p.size_bytes || 0 });
-              }
+            if (p && typeof p === 'object' && typeof p.content_type === 'string' && p.content_type.includes('asset_pointer')) {
+              logRejectedAttachmentShapeOnce('chatgpt-user-asset-pointer', p);
             }
           });
         }
@@ -1088,6 +1116,9 @@
         });
 
         if (msgs.length > 0) {
+          if (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.cleanAttachmentList) {
+            allAttachments = CapsuleResourceTools.cleanAttachmentList(allAttachments);
+          }
           msgs.attachments = allAttachments;
           return msgs;
         }
@@ -1110,7 +1141,12 @@
           msgs.push({ role: role === 'assistant' ? 'assistant' : 'user', content: text, attachments: atts });
         }
       });
-      if (msgs.length > 0) msgs.attachments = allAttachments;
+      if (msgs.length > 0) {
+        if (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.cleanAttachmentList) {
+          allAttachments = CapsuleResourceTools.cleanAttachmentList(allAttachments);
+        }
+        msgs.attachments = allAttachments;
+      }
       return msgs;
     }
   };
@@ -1144,7 +1180,10 @@
       }
 
       const msgs = [];
-      const allAttachments = [];
+      let allAttachments = [];
+      const isRealClaude = (name, size) => (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.isRealFileName)
+        ? CapsuleResourceTools.isRealFileName(name, size, false)
+        : !!(name && /\.[a-z0-9]{1,8}$/i.test(name));
       // File content travels through the local resource layer; the chat summary only needs awareness of the file.
       const MAX_INLINE_FILE_CHARS = 1500;
       const MAX_INLINE_TOTAL_CHARS = 4000;
@@ -1177,17 +1216,20 @@
         if (Array.isArray(msg.attachments)) {
           msg.attachments.forEach(att => {
             if (!att) return;
-            const attName = att.file_name || att.name || 'Uploaded Document';
+            const rawName = att.file_name || att.name || '';
+            const attName = rawName || 'Uploaded Document';
             const attType = att.file_type || att.type || 'document';
             const attSize = att.file_size || att.size || 0;
-            const attMeta = { name: attName, type: attType, size: attSize };
-            msgAttachments.push(attMeta);
-            if (!allAttachments.some(a => a.name === attName && a.size === attSize)) {
-              allAttachments.push(attMeta);
+            if (role === 'user' && isRealClaude(rawName, attSize)) {
+              const attMeta = { name: rawName, type: attType, size: attSize };
+              msgAttachments.push(attMeta);
+              if (!allAttachments.some(a => a.name === rawName && a.size === attSize)) {
+                allAttachments.push(attMeta);
+              }
+              if (typeof att.extracted_content === 'string' && att.extracted_content.trim()) recordSiteExtractedText(rawName, attSize, att.extracted_content);
+            } else {
+              logRejectedAttachmentShapeOnce(`claude-${role}-att`, att);
             }
-
-            // Map extracted_content into parsed transcript (capped per file and per capture)
-            if (typeof att.extracted_content === 'string' && att.extracted_content.trim()) recordSiteExtractedText(attName, attSize, att.extracted_content);
             const inlinedAtt = formatInlinedDoc(attName, att.extracted_content);
             if (inlinedAtt) parts.push(inlinedAtt);
           });
@@ -1197,17 +1239,22 @@
         if (Array.isArray(msg.files)) {
           msg.files.forEach(f => {
             if (!f) return;
-            const fName = f.file_name || f.name || 'Uploaded File';
+            const rawName = f.file_name || f.name || '';
+            const fName = rawName || 'Uploaded File';
             const fType = f.file_type || f.type || 'file';
             const fSize = f.file_size || f.size || 0;
-            const fMeta = { name: fName, type: fType, size: fSize };
-            if (!msgAttachments.some(a => a.name === fName)) {
-              msgAttachments.push(fMeta);
+            if (role === 'user' && isRealClaude(rawName, fSize)) {
+              const fMeta = { name: rawName, type: fType, size: fSize };
+              if (!msgAttachments.some(a => a.name === rawName)) {
+                msgAttachments.push(fMeta);
+              }
+              if (!allAttachments.some(a => a.name === rawName && a.size === fSize)) {
+                allAttachments.push(fMeta);
+              }
+              if (typeof f.extracted_content === 'string' && f.extracted_content.trim()) recordSiteExtractedText(rawName, fSize, f.extracted_content);
+            } else {
+              logRejectedAttachmentShapeOnce(`claude-${role}-file`, f);
             }
-            if (!allAttachments.some(a => a.name === fName && a.size === fSize)) {
-              allAttachments.push(fMeta);
-            }
-            if (typeof f.extracted_content === 'string' && f.extracted_content.trim()) recordSiteExtractedText(fName, fSize, f.extracted_content);
             const inlinedFile = formatInlinedDoc(fName, f.extracted_content);
             if (inlinedFile) parts.push(inlinedFile);
           });
@@ -1224,18 +1271,23 @@
             } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
               parts.push(`<thinking>\n${block.thinking}\n</thinking>`);
             } else if (block.type === 'document' || block.type === 'file' || block.type === 'attachment') {
-              const docName = block.title || block.name || block.file_name || 'Document';
+              const rawDocName = block.title || block.name || block.file_name || '';
+              const docName = rawDocName || 'Document';
               const docType = block.media_type || block.source?.media_type || 'document';
               const docSize = block.size || 0;
-              const docMeta = { name: docName, type: docType, size: docSize };
-              if (!msgAttachments.some(a => a.name === docName)) {
-                msgAttachments.push(docMeta);
-              }
-              if (!allAttachments.some(a => a.name === docName)) {
-                allAttachments.push(docMeta);
-              }
               const docText = block.extracted_content || block.text || (block.source?.type === 'text' ? block.source.data : '');
-              if (typeof docText === 'string' && docText.trim()) recordSiteExtractedText(docName, docSize, docText);
+              if (role === 'user' && isRealClaude(rawDocName, docSize)) {
+                const docMeta = { name: rawDocName, type: docType, size: docSize };
+                if (!msgAttachments.some(a => a.name === rawDocName)) {
+                  msgAttachments.push(docMeta);
+                }
+                if (!allAttachments.some(a => a.name === rawDocName)) {
+                  allAttachments.push(docMeta);
+                }
+                if (typeof docText === 'string' && docText.trim()) recordSiteExtractedText(rawDocName, docSize, docText);
+              } else {
+                logRejectedAttachmentShapeOnce(`claude-${role}-block`, block);
+              }
               const inlinedBlock = formatInlinedDoc(docName, docText);
               if (inlinedBlock) parts.push(inlinedBlock);
             } else if (block.text && typeof block.text === 'string') {
@@ -1255,6 +1307,9 @@
       });
 
       if (msgs.length > 0) {
+        if (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.cleanAttachmentList) {
+          allAttachments = CapsuleResourceTools.cleanAttachmentList(allAttachments);
+        }
         msgs.attachments = allAttachments;
         return msgs;
       }
@@ -1268,7 +1323,7 @@
       try {
         const lines = rawText.split('\n');
         const msgs = [];
-        const allAttachments = [];
+        let allAttachments = [];
         for (const line of lines) {
           if (line.includes('wrt.r')) {
             const startIdx = line.indexOf('[');
@@ -1315,6 +1370,9 @@
           }
         }
         if (msgs.length > 0) {
+          if (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.cleanAttachmentList) {
+            allAttachments = CapsuleResourceTools.cleanAttachmentList(allAttachments);
+          }
           msgs.attachments = allAttachments;
           return msgs;
         }
@@ -2060,7 +2118,7 @@
       const firstUser = messagesOrText.find(m => m.role === 'user');
       titleSrc = firstUser ? firstUser.content : document.title;
       messagesOrText.forEach(m => {
-        if (Array.isArray(m.attachments)) {
+        if (m?.role === 'user' && Array.isArray(m.attachments)) {
           m.attachments.forEach(att => {
             if (!allAttachments.some(e => e.name === att.name && e.size === att.size)) {
               allAttachments.push(att);
@@ -2074,6 +2132,11 @@
       messageCount = (rawFormatted.match(/\[(USER|ASSISTANT|SYSTEM|YOU|GEMINI|CLAUDE|CHATGPT)\]:/gi) || []).length || 1;
       titleSrc = document.title || 'Captured Conversation';
     }
+    const cleanedConvAttachments = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.cleanAttachmentList)
+      ? CapsuleResourceTools.cleanAttachmentList(allAttachments)
+      : allAttachments;
+    allAttachments.length = 0;
+    allAttachments.push(...cleanedConvAttachments);
 
     const cleanedTitleSrc = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.cleanSeedText)
       ? CapsuleResourceTools.cleanSeedText(titleSrc, 80)
@@ -2583,7 +2646,10 @@
       });
     });
 
-    const resourceItems = (conv.attachments || []).map((a) => {
+    const initialAttachments = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.cleanAttachmentList)
+      ? CapsuleResourceTools.cleanAttachmentList(conv.attachments || [])
+      : (conv.attachments || []);
+    const resourceItems = initialAttachments.map((a) => {
       const fType = classify(a.name, a.type);
       return {
         name: a.name || 'File',
@@ -2921,12 +2987,19 @@
       const capResp = await sendMsg({ type: 'RESOURCE_CAPTURED_FOR_TAB', url: window.location.href });
       const capFiles = Array.isArray(capResp?.files) ? capResp.files : [];
       for (const cf of capFiles) {
-        const existingItem = resourceItems.find((it) => (it.hash && it.hash === cf.hash) || (it.name === cf.name && (it.size || 0) === (cf.size || 0)));
+        if (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.isRealFileName && !CapsuleResourceTools.isRealFileName(cf.name, cf.size, true)) {
+          continue;
+        }
+        const cfLower = String(cf.name || '').trim().toLowerCase();
+        const existingItem = resourceItems.find((it) =>
+          (it.hash && it.hash === cf.hash)
+          || (String(it.name || '').trim().toLowerCase() === cfLower && ((it.size || 0) === (cf.size || 0) || !it.size || !cf.size))
+        );
         if (existingItem) {
-          if (!existingItem.readable) {
+          if (!existingItem.readable || !existingItem.hash) {
             existingItem.hash = cf.hash;
             existingItem.type = cf.type || existingItem.type;
-            existingItem.size = cf.size ?? existingItem.size;
+            existingItem.size = cf.size || existingItem.size;
             existingItem.readable = !!cf.readable;
             existingItem.tokens = cf.tokens || 0;
             existingItem.parseStatus = cf.parseStatus || (cf.readable ? 'ok' : 'pending');
@@ -2947,6 +3020,15 @@
             savedOnDevice: true,
             uploadingProgress: ''
           });
+          changed = true;
+        }
+      }
+      if (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.cleanAttachmentList) {
+        const vaultSet = new Set(resourceItems.filter((it) => it.hash).map((it) => it.hash));
+        const deduped = CapsuleResourceTools.cleanAttachmentList(resourceItems, vaultSet);
+        if (deduped.length !== resourceItems.length) {
+          resourceItems.length = 0;
+          resourceItems.push(...deduped);
           changed = true;
         }
       }
