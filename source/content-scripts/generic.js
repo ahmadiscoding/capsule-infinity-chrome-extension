@@ -836,6 +836,10 @@
     const mimes = new Set();
     if (file?.type) mimes.add(String(file.type).toLowerCase());
     if (ext === '.pdf') mimes.add('application/pdf');
+    else if (ext === '.png') mimes.add('image/png');
+    else if (ext === '.jpg' || ext === '.jpeg') mimes.add('image/jpeg');
+    else if (ext === '.gif') mimes.add('image/gif');
+    else if (ext === '.webp') mimes.add('image/webp');
     else if (['.txt', '.md', '.markdown', '.mdx', '.csv', '.tsv', '.log'].includes(ext)) mimes.add('text/plain');
     else if (ext === '.json' || ext === '.ipynb') mimes.add('application/json');
     else if (ext === '.html' || ext === '.htm') mimes.add('text/html');
@@ -956,20 +960,27 @@
 
     // Method 1: best input[type=file] + bubbling input & change
     if (bestInput) {
-      const allowMulti = !!bestInput.multiple;
-      const batch = allowMulti ? fetched : fetched.slice(0, 1);
-      try {
-        const dt1 = new DataTransfer();
-        for (const f of batch) dt1.items.add(f);
-        bestInput.files = dt1.files;
-        bestInput.dispatchEvent(new Event('input', { bubbles: true }));
-        bestInput.dispatchEvent(new Event('change', { bubbles: true }));
-        finalMethod = 'input';
-        attachedFiles = batch;
-        manualCount = fetched.length - batch.length;
-        verified = await waitForFilesVerified(batch, initComposer, initContainer, 3000);
-        if (typeof ciLog === 'function') ciLog('reattach-try', { method: 'input', verified, inputCount: allPageInputs.length });
-      } catch (_) {}
+      const eligibleForInput = fetched.filter((f) => {
+        const isImg = (f.type && f.type.startsWith('image/')) || /\.(png|jpe?g|gif|webp)$/i.test(f.name || '');
+        if (isImg && !doesAcceptMatchFile(bestInput.accept, f)) return false;
+        return true;
+      });
+      if (eligibleForInput.length > 0) {
+        const allowMulti = !!bestInput.multiple;
+        const batch = allowMulti ? eligibleForInput : eligibleForInput.slice(0, 1);
+        try {
+          const dt1 = new DataTransfer();
+          for (const f of batch) dt1.items.add(f);
+          bestInput.files = dt1.files;
+          bestInput.dispatchEvent(new Event('input', { bubbles: true }));
+          bestInput.dispatchEvent(new Event('change', { bubbles: true }));
+          finalMethod = 'input';
+          attachedFiles = batch;
+          manualCount = fetched.length - batch.length;
+          verified = await waitForFilesVerified(batch, initComposer, initContainer, 3000);
+          if (typeof ciLog === 'function') ciLog('reattach-try', { method: 'input', verified, inputCount: allPageInputs.length });
+        } catch (_) {}
+      }
     }
 
     // Method 2: synthetic paste ClipboardEvent carrying files on the composer
