@@ -838,6 +838,8 @@ console.warn = function(...args) {
         status = '<span style="color:#fbbf24;">Scanned (no OCR)</span>';
       } else if (r.type === 'pdf' && r.parseStatus === 'failed') {
         status = '<span style="color:#f87171;">Could not read PDF</span>';
+      } else if (r.type === 'image' && onDevice) {
+        status = '<span style="color:#34d399;">Saved on this device. Attach-only.</span>';
       } else if (onDevice) {
         const pageSuffix = (r.type === 'pdf' && r.pages) ? ` (${r.pages} pages)` : '';
         status = `<span style="color:#34d399;">Ready${pageSuffix}</span>`;

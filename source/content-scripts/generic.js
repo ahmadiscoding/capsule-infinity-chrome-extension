@@ -1042,7 +1042,8 @@
       const onDeviceItems = [];
       const seenHashes = new Set();
       for (const r of cleanedDetected) {
-        if (!r || !r.hash || !existingSet.has(r.hash) || r.readable === false) continue;
+        const isImg = r?.type === 'image' || r?.kind === 'image';
+        if (!r || !r.hash || !existingSet.has(r.hash) || (r.readable === false && !isImg)) continue;
         if (seenHashes.has(r.hash)) continue;
         seenHashes.add(r.hash);
         onDeviceItems.push({ name: r.name || 'File', hash: r.hash });
@@ -2995,13 +2996,23 @@
         return;
       }
       if (resControlsEl) resControlsEl.style.display = 'flex';
+      const isVaultReady = (it) => !!(it && it.hash && (it.readable || it.type === 'image' || it.kind === 'image'));
       resListEl.innerHTML = `<div class="ci-resources-list">${resourceItems.map((it, idx) => {
         let statusHtml = '';
         let actionHtml = '';
+        let noteHtml = '';
         if (it.uploadingProgress) {
           statusHtml = `<div class="ci-resource-status">${CapsuleUtils.sanitize(it.uploadingProgress)}</div>`;
-        } else if (it.type === 'image' || it.type === 'unsupported') {
+        } else if (it.type === 'unsupported') {
           statusHtml = `<div class="ci-resource-status">Not supported yet (${CapsuleUtils.sanitize(it.type)})</div>`;
+        } else if (it.type === 'image' || it.kind === 'image') {
+          if (it.hash) {
+            statusHtml = `<div class="ci-resource-status ready">Saved on this device. Attach-only.</div>`;
+            noteHtml = `<input type="text" class="ci-res-note-input" data-idx="${idx}" data-hash="${CapsuleUtils.sanitize(it.hash)}" maxlength="500" placeholder="Describe it (optional)" value="${CapsuleUtils.sanitize(it.note || '')}" style="margin-top:4px;width:100%;box-sizing:border-box;padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.12);background:rgba(0,0,0,0.25);color:#e2e8f0;font-size:11.5px;" />`;
+          } else {
+            statusHtml = `<div class="ci-resource-status">Found ${CapsuleUtils.sanitize(it.name)}, but its contents aren't available. Add it once to keep it on this device</div>`;
+            actionHtml = `<button type="button" class="ci-resource-btn-sm ci-res-row-add" data-idx="${idx}">Add file</button>`;
+          }
         } else if (it.type === 'pdf') {
           if (it.parseStatus === 'parsing') {
             const progTxt = it.parseTotal > 0 ? `Reading pages... ${it.parsePage || 0}/${it.parseTotal}` : 'Reading pages...';
@@ -3036,8 +3047,23 @@
             : `<div class="ci-resource-status">Found ${CapsuleUtils.sanitize(it.name)}, but its contents aren't available. Add it once to include it</div>`;
           actionHtml = `<button type="button" class="ci-resource-btn-sm ci-res-row-add" data-idx="${idx}">Add file</button>`;
         }
-        return `<div class="ci-resource-row"><div class="ci-resource-info"><div class="ci-resource-name">${CapsuleUtils.sanitize(it.name)} <span style="color:#64748b;font-weight:400;">(${CapsuleUtils.sanitize(it.type)} · ${fmtBytes(it.size)})</span></div>${statusHtml}</div>${actionHtml}</div>`;
+        return `<div class="ci-resource-row"><div class="ci-resource-info">${noteHtml ? `<div class="ci-resource-name">${CapsuleUtils.sanitize(it.name)} <span style="color:#64748b;font-weight:400;">(${CapsuleUtils.sanitize(it.type)} · ${fmtBytes(it.size)})</span></div>${statusHtml}${noteHtml}` : `<div class="ci-resource-name">${CapsuleUtils.sanitize(it.name)} <span style="color:#64748b;font-weight:400;">(${CapsuleUtils.sanitize(it.type)} · ${fmtBytes(it.size)})</span></div>${statusHtml}`}</div>${actionHtml}</div>`;
       }).join('')}</div>`;
+
+      resListEl.querySelectorAll('.ci-res-note-input').forEach((inp) => {
+        let noteTimer = null;
+        inp.addEventListener('input', () => {
+          const idx = Number(inp.dataset.idx);
+          const targetItem = resourceItems[idx];
+          const val = String(inp.value || '').slice(0, 500);
+          if (targetItem) targetItem.note = val;
+          if (noteTimer) clearTimeout(noteTimer);
+          noteTimer = setTimeout(() => {
+            const hash = inp.dataset.hash;
+            if (hash) sendMsg({ type: 'RESOURCE_SET_NOTE', id: hash, note: val });
+          }, 350);
+        });
+      });
 
       resListEl.querySelectorAll('.ci-res-row-add').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -3081,7 +3107,7 @@
         });
       });
 
-      const anyReady = resourceItems.some((it) => it.readable && it.hash);
+      const anyReady = resourceItems.some(isVaultReady);
       if (resIncludeEl) {
         resIncludeEl.disabled = !anyReady;
         if (!anyReady) resIncludeEl.checked = false;
@@ -3194,7 +3220,7 @@
     });
 
     resBuildBtn?.addEventListener('click', async () => {
-      const hashes = resourceItems.filter((it) => it.readable && it.hash).map((it) => it.hash);
+      const hashes = resourceItems.filter((it) => it.hash && (it.readable || it.type === 'image' || it.kind === 'image')).map((it) => it.hash);
       if (hashes.length === 0) return;
       resBuildBtn.disabled = true;
       resBuildBtn.textContent = 'Building...';
@@ -3257,11 +3283,14 @@
     (async () => {
       let changed = false;
       for (const it of resourceItems) {
-        if (!it.readable) {
+        if (!it.readable && !it.hash) {
           const found = await sendMsg({ type: 'RESOURCE_FIND', name: it.name, size: it.size });
           if (found?.found) {
             it.hash = found.hash;
             it.readable = !!found.readable;
+            it.kind = found.kind || it.type;
+            it.attachable = typeof found.attachable === 'boolean' ? found.attachable : (it.type === 'image');
+            it.note = found.note || it.note || '';
             it.tokens = found.tokens || 0;
             it.parseStatus = found.parseStatus || (it.readable ? 'ok' : 'pending');
             it.pages = found.pages || 0;
@@ -3287,9 +3316,12 @@
           || (String(it.name || '').trim().toLowerCase() === cfLower && ((it.size || 0) === (cf.size || 0) || !it.size || !cf.size))
         );
         if (existingItem) {
-          if (!existingItem.readable || !existingItem.hash) {
+          if (!existingItem.hash || (!existingItem.readable && existingItem.type !== 'image')) {
             existingItem.hash = cf.hash;
             existingItem.type = cf.type || existingItem.type;
+            existingItem.kind = cf.kind || existingItem.type;
+            existingItem.attachable = typeof cf.attachable === 'boolean' ? cf.attachable : (existingItem.type === 'image');
+            existingItem.note = cf.note || existingItem.note || '';
             existingItem.size = cf.size || existingItem.size;
             existingItem.readable = !!cf.readable;
             existingItem.tokens = cf.tokens || 0;
@@ -3302,6 +3334,9 @@
           resourceItems.push({
             name: cf.name,
             type: cf.type || 'text',
+            kind: cf.kind || cf.type || 'text',
+            attachable: typeof cf.attachable === 'boolean' ? cf.attachable : (cf.type === 'image'),
+            note: cf.note || '',
             size: cf.size || 0,
             hash: cf.hash,
             readable: !!cf.readable,
@@ -3537,7 +3572,7 @@
       let finalQuery = (resQueryEl ? resQueryEl.value.trim() : '') || conv.defaultResourceQuery || '';
       currentCapture._autoBuildFailed = false;
       let autoBuildFailed = false;
-      const readyHashes = resourceItems.filter((it) => it.readable && it.hash).map((it) => it.hash);
+      const readyHashes = resourceItems.filter((it) => it.hash && (it.readable || it.type === 'image' || it.kind === 'image')).map((it) => it.hash);
       if (wantInclude && !builtResourcePack && readyHashes.length > 0) {
         try {
           const budget = typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.CAPSULE_LIMITS.LAYER1_TOKEN_BUDGET : 2000;
@@ -3609,7 +3644,7 @@
         showToast('Cloud sync unreachable. Saved locally instead.', 'warning');
       }
 
-      const readyCount = resourceItems.filter((it) => it.readable && it.hash).length;
+      const readyCount = resourceItems.filter((it) => it.hash && (it.readable || it.type === 'image' || it.kind === 'image')).length;
       let linkResult = { attempted: false, ok: false, linkedCount: 0, readyCount };
       if (capsuleData.linkFiles && capsuleData.resourceIds.length > 0 && savedCapsule?.id) {
         linkResult.attempted = true;
