@@ -2536,6 +2536,7 @@
       };
     } else {
       // Handle AI Backend Errors / Limits / Logged out fallback
+      let aiBusyToastShownThisCapture = false;
       if (aiRes?.error === "LIMIT_REACHED") {
         setTimeout(() => showLimitReachedModal(aiRes.monthlyLimit || 20), 500);
       } else if (aiRes?.error === "SESSION_EXPIRED") {
@@ -2544,8 +2545,15 @@
         setTimeout(() => showLoggedOutBanner(), 500);
       } else if (aiRes?.error === "NOT_LOGGED_IN") {
         setTimeout(() => showLoggedOutBanner(), 500);
+      } else if (aiRes?.error === "SERVICE_UNAVAILABLE") {
+        console.warn('[Capsule AI Path] AI backend returned error:', String(aiRes.error));
+        if (!aiBusyToastShownThisCapture) {
+          aiBusyToastShownThisCapture = true;
+          showToast('AI is busy right now. Saved with the free local compressor.', 'info');
+        }
       } else if (aiRes?.error) {
-        console.warn('[Capsule AI Path] AI backend returned error:', aiRes.error, aiRes.raw || '');
+        const errCode = typeof aiRes.error === 'string' ? aiRes.error : JSON.stringify(aiRes.error);
+        console.warn('[Capsule AI Path] AI backend returned error:', errCode);
       }
 
       // Fallback to local rule-based compressor
