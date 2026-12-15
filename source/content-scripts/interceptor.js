@@ -54,11 +54,18 @@
               window.__CI_CLAUDE_ORG_ID__ = orgId;
               try { sessionStorage.setItem('ci_claude_org_id', orgId); } catch (e) {}
             }
-            const clone = response.clone();
-            const data = await clone.json();
-            window.dispatchEvent(new CustomEvent('ci-network-payload', {
-              detail: { platform: 'claude', data, pageUrl: window.location.href, orgId, timestamp: Date.now() }
-            }));
+            const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
+            if (!contentType.includes('text/event-stream')) {
+              const clone = response.clone();
+              const rawText = await clone.text();
+              const trimmed = rawText.trimStart();
+              if (trimmed && !trimmed.startsWith('event:') && !trimmed.startsWith('data:')) {
+                const data = JSON.parse(trimmed);
+                window.dispatchEvent(new CustomEvent('ci-network-payload', {
+                  detail: { platform: 'claude', data, pageUrl: window.location.href, orgId, timestamp: Date.now() }
+                }));
+              }
+            }
           } catch (e) {
             console.warn('[Interceptor] Failed to parse Claude response:', e);
           }
