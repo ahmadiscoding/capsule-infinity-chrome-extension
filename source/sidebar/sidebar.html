@@ -856,6 +856,18 @@
             </div>
             <button class="toggle-switch on" id="toggleSuggestInNewChat" data-key="suggestInNewChat"></button>
           </div>
+          <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:8px;" id="savedFilesSettingsBlock">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div>
+                <div class="setting-label">Saved files on this device</div>
+                <div class="setting-desc" id="vaultFilesSummary">0 files · 0 MB. These files never leave this device.</div>
+              </div>
+              <button type="button" id="btnDeleteAllSavedFiles" style="padding:4px 8px;font-size:11px;border-radius:6px;border:1px solid rgba(239,68,68,0.35);background:rgba(239,68,68,0.1);color:#fca5a5;cursor:pointer;white-space:nowrap;">Delete all saved files</button>
+            </div>
+            <div id="vaultFilesList" style="max-height:150px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:#cbd5e1;">
+              <div style="color:#64748b;font-size:11px;">No saved files.</div>
+            </div>
+          </div>
         </div>
 
         <div class="settings-section">
@@ -877,7 +889,7 @@
           <div class="setting-row" style="cursor:pointer;" id="btnClearData">
             <div>
               <div class="setting-label" style="color:#fca5a5;">Clear All Data</div>
-              <div class="setting-desc">Delete all local capsules and folders</div>
+              <div class="setting-desc">Delete all local capsules, folders, and saved files</div>
             </div>
             <span style="color:#ef4444;">🗑</span>
           </div>

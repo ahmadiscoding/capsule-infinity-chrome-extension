@@ -37,7 +37,7 @@ How Capsule Infinity handles attached files today.
 
 ## What leaves the device
 
-- **Never leaves the device:** Raw files in IndexedDB (`CapsuleVault`), local `resourcePack` summaries, and `resourceQuery` search seeds.
+- **Never leaves the device:** Raw files in IndexedDB (`CapsuleVault`), local `resourcePack` summaries, and `resourceQuery` search seeds. Deleting a capsule keeps its saved files; delete files in **Settings → Saved files on this device** (or via **Clear All Data**).
 - **Sent on AI capture (when signed in + consented):** Up to 40,000 balanced chars of the conversation transcript to the `/functions/v1/compress` Edge Function (`background.js`), which on Claude can still include up to **1,500 chars per file** (and **4,000 chars total**) from site-extracted text plus `[file truncated: N of M chars]` markers (`ClaudeAdapter` in `generic.js`).
 - **Synced to Supabase (when signed in + consented):** Capsule summary text and only the four metadata fields (`resourcesDetected`, `includeSummary`, `linkFiles`, `resourceIds`).
 

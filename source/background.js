@@ -1238,10 +1238,75 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
 
+    case 'RESOURCE_LIST': {
+      (async () => {
+        try {
+          if (sender?.id !== chrome.runtime.id) {
+            sendResponse({ error: 'FORBIDDEN' });
+            return;
+          }
+          const [files, stats] = await Promise.all([
+            CapsuleVault.listResources(),
+            CapsuleVault.stats()
+          ]);
+          sendResponse({ ok: true, files, stats });
+        } catch (err) {
+          sendResponse({ error: err?.message || 'RESOURCE_LIST_FAILED', files: [], stats: { resources: 0, chunks: 0, totalBytes: 0 } });
+        }
+      })();
+      return true;
+    }
+
+    case 'RESOURCE_CLEAR_ALL': {
+      (async () => {
+        try {
+          if (sender?.id !== chrome.runtime.id) {
+            sendResponse({ error: 'FORBIDDEN' });
+            return;
+          }
+          await CapsuleVault.clearAll();
+          await chrome.storage.local.remove('ciCapturedByUrl').catch(() => {});
+          if (chrome.storage?.session) {
+            try {
+              const allSession = await chrome.storage.session.get(null);
+              const capKeys = Object.keys(allSession || {}).filter((k) => k.startsWith('ciCaptured:'));
+              if (capKeys.length > 0) await chrome.storage.session.remove(capKeys);
+            } catch (_) {}
+          }
+          sendResponse({ ok: true });
+        } catch (err) {
+          sendResponse({ error: err?.message || 'RESOURCE_CLEAR_ALL_FAILED' });
+        }
+      })();
+      return true;
+    }
+
     case 'RESOURCE_DELETE': {
       (async () => {
         try {
-          await CapsuleVault.deleteResource(message.hash);
+          if (sender?.id !== chrome.runtime.id) {
+            sendResponse({ error: 'FORBIDDEN' });
+            return;
+          }
+          const hash = message.hash;
+          await CapsuleVault.deleteResource(hash);
+          try {
+            const lRes = await chrome.storage.local.get('ciCapturedByUrl');
+            const byUrl = lRes?.ciCapturedByUrl;
+            if (byUrl && typeof byUrl === 'object') {
+              let changed = false;
+              for (const key of Object.keys(byUrl)) {
+                const arr = Array.isArray(byUrl[key]) ? byUrl[key] : [];
+                const filtered = arr.filter((it) => it?.hash !== hash);
+                if (filtered.length !== arr.length) {
+                  changed = true;
+                  if (filtered.length > 0) byUrl[key] = filtered;
+                  else delete byUrl[key];
+                }
+              }
+              if (changed) await chrome.storage.local.set({ ciCapturedByUrl: byUrl });
+            }
+          } catch (_) {}
           sendResponse({ ok: true });
         } catch (err) {
           sendResponse({ error: err?.message || 'RESOURCE_DELETE_FAILED' });

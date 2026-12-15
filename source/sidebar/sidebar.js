@@ -1244,11 +1244,101 @@ console.warn = function(...args) {
 
   // Clear data
   $('#btnClearData').addEventListener('click', async () => {
-    if (!confirm('This will delete ALL local capsules and folders. Are you sure?')) return;
+    if (!confirm('This will delete ALL local capsules, folders, and saved files on this device. Are you sure?')) return;
     if (!confirm('This cannot be undone. Continue?')) return;
+    let vaultFailed = false;
+    try {
+      const res = await new Promise((resolve) => {
+        chrome.runtime.sendMessage({ type: 'RESOURCE_CLEAR_ALL' }, (r) => {
+          resolve(chrome.runtime.lastError ? { error: chrome.runtime.lastError.message } : (r || {}));
+        });
+      });
+      if (res?.error) vaultFailed = true;
+    } catch (_) {
+      vaultFailed = true;
+    }
     await chrome.storage.local.set({ capsules: [], folders: state.folders.slice(0, 1) || [] });
-    showToast('All data cleared', 'success');
+    if (vaultFailed) {
+      showToast('Local capsules cleared, but some saved files could not be removed.', 'warning');
+    } else {
+      showToast('All local data and saved files cleared', 'success');
+    }
     await loadAllData();
+  });
+
+  function formatBytesShort(bytes) {
+    const b = Number(bytes) || 0;
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+    if (b >= 1024) return `${Math.max(1, Math.round(b / 1024))} KB`;
+    return `${b} B`;
+  }
+
+  async function loadSavedFiles() {
+    const summaryEl = $('#vaultFilesSummary');
+    const listEl = $('#vaultFilesList');
+    const delAllBtn = $('#btnDeleteAllSavedFiles');
+    if (!summaryEl || !listEl) return;
+    try {
+      const res = await new Promise((resolve) => {
+        chrome.runtime.sendMessage({ type: 'RESOURCE_LIST' }, (r) => {
+          resolve(chrome.runtime.lastError ? { error: chrome.runtime.lastError.message } : (r || {}));
+        });
+      });
+      const files = Array.isArray(res?.files) ? res.files : [];
+      const totalBytes = res?.stats?.totalBytes || files.reduce((s, f) => s + (f.size || 0), 0);
+      const mbStr = (totalBytes / (1024 * 1024)).toFixed(2);
+      summaryEl.textContent = `${files.length} file${files.length === 1 ? '' : 's'} · ${mbStr} MB. These files never leave this device.`;
+      if (delAllBtn) delAllBtn.disabled = files.length === 0;
+
+      if (files.length === 0) {
+        listEl.innerHTML = '<div style="color:#64748b;font-size:11px;">No saved files.</div>';
+        return;
+      }
+
+      listEl.innerHTML = files.map((f) => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px;border-radius:6px;background:rgba(255,255,255,0.03);">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;" title="${escHtml(f.name)}">${escHtml(f.name)}</span>
+          <span style="color:#94a3b8;font-size:10.5px;white-space:nowrap;">${formatBytesShort(f.size)}</span>
+          <button type="button" class="vault-del-btn" data-hash="${escHtml(f.hash)}" style="padding:2px 6px;font-size:10.5px;border-radius:4px;border:1px solid rgba(239,68,68,0.3);background:transparent;color:#fca5a5;cursor:pointer;">Delete</button>
+        </div>
+      `).join('');
+
+      listEl.querySelectorAll('.vault-del-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const hash = btn.dataset.hash;
+          btn.disabled = true;
+          const delRes = await new Promise((resolve) => {
+            chrome.runtime.sendMessage({ type: 'RESOURCE_DELETE', hash }, (r) => {
+              resolve(chrome.runtime.lastError ? { error: chrome.runtime.lastError.message } : (r || {}));
+            });
+          });
+          if (delRes?.error) {
+            showToast('Could not delete file', 'error');
+            btn.disabled = false;
+          } else {
+            showToast('Saved file deleted', 'success');
+            await loadSavedFiles();
+          }
+        });
+      });
+    } catch (_) {
+      listEl.innerHTML = '<div style="color:#64748b;font-size:11px;">No saved files.</div>';
+    }
+  }
+
+  $('#btnDeleteAllSavedFiles')?.addEventListener('click', async () => {
+    if (!confirm('Delete all saved files from this device? Capsules themselves will not be deleted.')) return;
+    const res = await new Promise((resolve) => {
+      chrome.runtime.sendMessage({ type: 'RESOURCE_CLEAR_ALL' }, (r) => {
+        resolve(chrome.runtime.lastError ? { error: chrome.runtime.lastError.message } : (r || {}));
+      });
+    });
+    if (res?.error) {
+      showToast('Could not delete all saved files', 'error');
+    } else {
+      showToast('All saved files deleted', 'success');
+      await loadSavedFiles();
+    }
   });
 
   // =============================================
@@ -1263,6 +1353,7 @@ console.warn = function(...args) {
     $('#toggleAutoSync').classList.toggle('on', settings.autoSync !== false);
     $('#toggleAutoCaptureFiles')?.classList.toggle('on', settings.autoCaptureFiles === true);
     $('#toggleSuggestInNewChat')?.classList.toggle('on', settings.suggestInNewChat !== false);
+    loadSavedFiles();
     const copyModeSel = $('#selectResourceCopyMode');
     if (copyModeSel) copyModeSel.value = settings.resourceCopyMode || 'ask';
     $('#settingApiUrl').value = result.apiBaseUrl || '';
@@ -1486,17 +1577,28 @@ console.warn = function(...args) {
   });
 
   $('#btnDeleteAccountSidebar').addEventListener('click', async () => {
-    if (!confirm('This will clear all local capsules, settings, and sign you out of this device. Your cloud account remains intact. Continue?')) return;
+    if (!confirm('This will clear all local capsules, saved files on this device, and settings, and sign you out. Your cloud account remains intact. Continue?')) return;
 
     showToast('Clearing local data...', 'info');
+    let vaultFailed = false;
+    try {
+      const vRes = await new Promise((resolve) => {
+        chrome.runtime.sendMessage({ type: 'RESOURCE_CLEAR_ALL' }, (r) => {
+          resolve(chrome.runtime.lastError ? { error: chrome.runtime.lastError.message } : (r || {}));
+        });
+      });
+      if (vRes?.error) vaultFailed = true;
+    } catch (_) {
+      vaultFailed = true;
+    }
     try {
       if (API) await API.clearAuth();
       await chrome.storage.local.clear();
-      showToast('Signed out and local data cleared', 'success');
+      showToast(vaultFailed ? 'Signed out and storage cleared (some saved files could not be removed)' : 'Signed out and local data cleared', vaultFailed ? 'warning' : 'success');
       setTimeout(() => location.reload(), 500);
     } catch {
       await chrome.storage.local.clear();
-      showToast('Signed out and local data cleared', 'success');
+      showToast(vaultFailed ? 'Signed out and storage cleared (some saved files could not be removed)' : 'Signed out and local data cleared', vaultFailed ? 'warning' : 'success');
       setTimeout(() => location.reload(), 500);
     }
   });

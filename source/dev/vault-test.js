@@ -58,10 +58,22 @@
     log(siteMeta && siteMeta.origType === 'pdf' && siteMeta.type === 'text' && siteMeta.readable === true, 'siteText path stores origType=pdf and readable=true');
     await CapsuleVault.deleteResource(siteHash);
 
+    const listed = await CapsuleVault.listResources();
+    log(Array.isArray(listed) && listed.some((r) => r.hash === hash && !r.blob && !r.text), `listResources() returned ${listed.length} metadata entries without blobs`);
+
     await CapsuleVault.deleteResource(hash);
     const hasAfter = await CapsuleVault.hasResource(hash);
     const chunksAfter = await CapsuleVault.getChunks(hash);
     log(!hasAfter && chunksAfter.length === 0, 'deleteResource() removed resource and chunks');
+
+    await CapsuleVault.putResource({
+      hash: siteHash, name: 'clear-all-test.txt', type: 'text', mime: 'text/plain',
+      size: siteBlob.size, blob: siteBlob, readable: true, addedAt: Date.now()
+    });
+    await CapsuleVault.clearAll();
+    const stCleared = await CapsuleVault.stats();
+    const linksCleared = await CapsuleVault.getLinks('test-cap-1');
+    log(stCleared.resources === 0 && stCleared.chunks === 0 && linksCleared.length === 0, 'clearAll() emptied resources, chunks, digests, and links');
   } catch (err) {
     log(false, err?.message || String(err));
   }

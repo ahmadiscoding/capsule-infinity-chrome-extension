@@ -249,6 +249,35 @@ const CapsuleVault = {
     await this._txComplete(tx);
   },
 
+  async listResources() {
+    const db = await this.open();
+    const tx = db.transaction(['resources'], 'readonly');
+    const rows = await this._reqToPromise(tx.objectStore('resources').getAll());
+    await this._txComplete(tx);
+    return (rows || [])
+      .map((r) => ({
+        hash: r.hash,
+        name: r.name || 'File',
+        type: r.origType || r.type || 'unknown',
+        size: r.size || 0,
+        readable: !!r.readable,
+        parseStatus: r.parseStatus || (r.readable ? 'ok' : 'pending'),
+        pages: r.pages || 0,
+        addedAt: r.addedAt || 0
+      }))
+      .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+  },
+
+  async clearAll() {
+    const db = await this.open();
+    const tx = db.transaction(['resources', 'chunks', 'digests', 'links'], 'readwrite');
+    tx.objectStore('resources').clear();
+    tx.objectStore('chunks').clear();
+    tx.objectStore('digests').clear();
+    tx.objectStore('links').clear();
+    await this._txComplete(tx);
+  },
+
   async stats() {
     const db = await this.open();
     const tx = db.transaction(['resources', 'chunks'], 'readonly');
