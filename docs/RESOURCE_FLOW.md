@@ -11,10 +11,29 @@ How Capsule Infinity handles attached files today.
 | **Opening the Capture modal** | Lists attachments reported by the site's adapter, checks the local vault by name/size (`RESOURCE_FIND`), uploads any site-extracted text from Claude payloads if readable, and merges files auto-captured in that tab or URL (`RESOURCE_CAPTURED_FOR_TAB`). |
 | **Clicking "Build summary"** | Sends the readable vault hashes and your keyword query to the background worker (`RESOURCE_BUILD_PACK`), which runs BM25 chunk search + outlines within the 2,000-token Layer 1 budget (`buildLayer1Pack`) and shows a local preview. |
 | **Clicking "Save Capsule"** | If "Include resource summary" is checked and no summary was built yet, tries to build it automatically (5s timeout; never blocks saving if it fails). Saves `resourcePack` and `resourceQuery` only in local `chrome.storage.local` (and links hashes in Vault if "Keep original files" is checked). Only metadata (`resourcesDetected`, `includeSummary`, `linkFiles`, `resourceIds`) syncs to Supabase. |
-| **Injecting into a new chat** | Drag-and-drop into the chat box (or `INJECT_CAPSULE` / menu) composes the capsule + `## RESOURCES` summary (when `includeSummary` is true) via `composeInjectionText`. If the capsule has `resourceIds` or `resourcesDetected`, displays a dismissible reminder banner checking local vault presence (`RESOURCE_HAS`). Copy buttons in HUD/popup/sidebar also include `## RESOURCES` via `formatCapsuleForClipboard`, without showing a page banner. |
-| **Banner buttons: Try to attach / Download** | **Download** reconstructs the file from Vault chunks (`RESOURCE_GET_START` / `RESOURCE_GET_CHUNK`) and downloads it via an object URL. **Try to attach** builds a `DataTransfer` `File` and dispatches it to `input[type="file"]` (or `drop` on the composer) as a best-effort shortcut. |
+| **Injecting into a new chat ("Use in chat", chip, drag-drop)** | Targets the active supported AI tab (or copies to clipboard with an honest reason if no supported tab is connected), inserts via a 4-stage verified composer routine (`execCommand` -> `paste` -> `beforeinput` -> clipboard fallback), and follows the chosen mode (`Context only` vs `Context + resources`). |
+| **Saved on this device offer: Attach / Download** | Shown for 15 seconds **only** after a verified `Context + resources` insertion when at least one real, readable linked file is present in the local vault. **Download** reconstructs the file from Vault chunks (`RESOURCE_GET_START` / `RESOURCE_GET_CHUNK`). **Attach** runs the user-clicked 3-method verified attach sequence. |
 | **Reopening an old chat later** | `RESOURCE_CAPTURED_FOR_TAB` checks `ciCapturedByUrl` (capped at 100 URLs, 30 files/URL) and verifies each hash still exists in the Vault, so previously auto-captured files remain "Ready (saved on this device)" in the Capture modal. |
 | **Capturing a chat with no resources** | Capture modal shows "No resources in this chat"; `composeInjectionText` returns plain `capsule.content`; no resource reminder banner is shown on injection. |
+
+## Simple mode & offer rules
+
+| Choice / Surface | What happens |
+|---|---|
+| **Context only** | Inserts or copies the capsule text **only**. Nothing else is inserted, attempted, or shown (no `## RESOURCES` block, no attach attempt, no banner or offer). |
+| **Context + resources** | Appends the `## RESOURCES` summary via `composeInjectionText`. After a verified in-chat insertion, checks `RESOURCE_HAS` and opens the slim **Saved on this device:** offer if at least one real linked file is in the local vault. |
+| **The Attach offer** | Auto-hiding (15 s), dismissible banner titled **Saved on this device:** listing only real, readable files present in the local vault (`cleanAttachmentList` + `RESOURCE_HAS`), each with **[Attach]** and **[Download]**. Missing, unreadable, or internal asset-pointer entries are never shown. |
+| **What never happens automatically** | Never submits or sends a chat prompt; never triggers a file attach attempt automatically on **Use in chat**, the new-chat chip, drag-and-drop, or `INJECT_CAPSULE`; never claims insertion or attachment succeeded without DOM verification. |
+
+## Three-method attach sequence & honest limits
+
+1. **Click-only trigger & pre-check:** Runs only when you click **[Attach]**. First checks whether the file name is already visible in the composer's `<form>` (or 6 ancestors up, outside the prompt editor text) via visible text, `title`, or `aria-label`.
+2. **Three methods in order (up to 3 s verification after each, stopping at the first verified hit):**
+   - **Method 1 (`input[type="file"]`):** Scores all non-disabled page file inputs (preferring empty/`*/*`/matching `accept`, then `multiple`, then inside the composer's form), assigns `DataTransfer.files`, and dispatches bubbling `input` and `change`.
+   - **Method 2 (`paste`):** Dispatches a bubbling, cancelable `ClipboardEvent('paste')` with the file in `clipboardData` on the composer.
+   - **Method 3 (`drop`):** Dispatches `dragenter` -> `dragover` -> `drop` `DragEvent`s carrying the `DataTransfer` on the composer and its nearest form/ancestor.
+3. **Echo guard:** `resource-capture.js` ignores untrusted synthetic events (`event.isTrusted === false`), so clicking **[Attach]** never re-saves or toasts `"Saved <name> on this device"`.
+4. **Honest limits:** Re-attachment is **best effort and verified**, and **the AI sites decide** whether to accept synthetic file events. Capsule shows `"Attached <name>."` only if the file name appears in the composer area within 3 seconds; otherwise it shows `"Could not attach automatically. Use Download and attach it yourself."` and keeps **[Download]** ready.
 
 ## What leaves the device
 
@@ -27,7 +46,7 @@ How Capsule Infinity handles attached files today.
 - **No OCR yet:** Scanned PDFs, images, and non-UTF-8 binaries cannot be read locally unless the site itself exposes extracted text (images are skipped by auto-capture; scanned PDFs are marked scanned with no OCR).
 - **Non-Latin PDFs needing CMaps:** Local PDF extraction does not bundle external CMap tables, so some CJK/non-Latin PDFs requiring CMaps may extract imperfectly or fail.
 - **Layer 2 AI digest not built yet:** Summaries use the free, local Layer 1 pack (`buildLayer1Pack` with BM25 + outline within 2,000 tokens).
-- **Re-attach is best effort:** Modern chat apps may ignore synthetic `input[type="file"]` or `drop` events; if a file does not appear in the chat, click **Download** and attach it manually.
+- **Re-attach is best effort:** Modern chat apps decide whether to accept synthetic `input[type="file"]`, `paste`, or `drop` events; when none is verified in the composer UI, use **Download** in the offer and attach the file manually.
 
 ## New-chat suggestion
 
