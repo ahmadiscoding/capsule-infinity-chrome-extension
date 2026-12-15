@@ -1,11 +1,11 @@
 # Privacy Policy for Capsule Infinity
 
-**Effective Date:** October 7, 2026  
-**Last Updated:** October 7, 2026
+**Effective Date:** December 15, 2026  
+**Last Updated:** December 15, 2026
 
-Capsule Infinity ("we", "us", or "our") provides a browser extension that allows users to capture, summarize, and organize conversational artificial intelligence (AI) sessions into structured, portable context units ("Capsules").
+Capsule Infinity ("we", "us", or "our") provides a browser extension that helps you capture, summarize, organize, and reuse conversational artificial intelligence (AI) sessions as structured context units ("Capsules").
 
-This Privacy Policy explains what data we collect, how it is used, how it is stored and protected, and your rights and choices regarding your data.
+This Privacy Policy explains what data Capsule Infinity handles, how it is used, what stays on your device, what is sent to third-party services, how it is protected, and how you can delete your data.
 
 ---
 
@@ -20,126 +20,90 @@ If you have questions about this policy or your data, please contact us at the e
 
 ---
 
-## 2. User Data Collection
+## 2. What Data Stays On Your Device Only
 
-We collect and handle only the data necessary to provide and maintain the extension's features. We collect the following categories of information:
+All extension code is bundled inside the extension package (no remotely hosted code is downloaded or executed). The following data is stored **strictly on your device** and is never uploaded to our servers or third-party AI providers:
 
-### A. Information Collected Upon Explicit User Action
-* **Conversation Content**: When you explicitly choose to capture an AI conversation (by clicking the capture button or using the context menu), the conversation transcript from that session is collected to generate a structured Capsule.
-* **Capsule Metadata**: Each saved capsule includes a title, the source AI platform name (such as ChatGPT, Claude, Gemini, or DeepSeek), the date/time created, and the source page URL (`sourceUrl`) of the captured conversation.
-* **User Feedback & Ratings**: If you voluntarily submit feedback through the in-extension feedback modal, we collect your submitted rating (1–5 stars), optional written explanation, follow-up preference, and account identifier (if signed in).
+* **Local Resource Vault (`IndexedDB: capsule_vault`, extension origin):** Files you manually add to a capsule or save via the opt-in file-saving setting, along with locally extracted text (including PDF page text parsed locally with bundled `pdf.js`), search chunks, local digests, and capsule-to-file links. This database lives in the extension's own `chrome-extension://` origin and is never stored in any website's storage.
+* **Local Resource Summaries & Queries (`chrome.storage.local`):** Locally built Layer 1 resource summaries (`resourcePack`) and search queries (`resourceQuery`) attached to capsules.
+* **Raw Conversation Transcripts (`chrome.storage.local`):** Full raw transcripts kept alongside local capsules for offline viewing.
+* **Per-Chat Saved File Index (`chrome.storage.local` / `chrome.storage.session`):** A list of saved file names, types, sizes, and content hashes keyed by normalized chat URL (origin + pathname only, no query string or hash) in `ciCapturedByUrl` (capped at 100 URLs / 30 files per URL) and per-tab session keys (`ciCaptured:<tabId>`).
+* **Preferences, Suggestion State & Flags (`chrome.storage.local`):** Your settings (floating button, drag-and-drop, auto-sync, opt-in file saving, copy mode, new-chat suggestions), consent record, new-chat suggestion state (`ciSuggestState`, capped at 50 entries), "What's new" dismissal state (`lastSeenWhatsNewId`), and local debug flags.
+* **Opt-In Local File Saving:** When you explicitly turn on *"Save files I attach to AI chats on this device (never uploaded)"* in Settings (off by default), the extension copies supported files you attach on supported AI chat sites into your local `capsule_vault` IndexedDB. Nothing is uploaded by the extension.
+* **New-Chat Suggestion Chip:** When enabled, reads your local `capsules` list and `ciSuggestState` on your device only and sends nothing over the network.
 
-### B. In-Memory Conversation Reading on Supported AI Sites
-* On supported AI chat websites (such as ChatGPT, Claude, and Gemini), the extension reads conversation responses in the active webpage's volatile memory as the page loads so that the extension is ready to capture when you request it.
-* **This in-memory data is held strictly in temporary browser memory.** It is never written to disk, never saved to persistent storage, and never transmitted over the network unless you explicitly trigger a capture action. If you navigate away, reload the page, or close the tab without capturing, the in-memory data is discarded.
-
-### C. Account and Cloud Synchronization Data (When Signed In)
-If you optionally sign in using Google Sign-In to sync your capsules across devices:
-* **Account Identifiers**: Your Google display name, email address, and profile ID provided via Google Identity Services (OAuth / PKCE flow).
-* **Cloud-Synced Library**: Your saved capsules and organizational folder metadata are stored in our cloud database to provide cross-device synchronization.
-* **Monthly Usage Quota Counters**: A counter tracking the number of AI compression requests associated with your account per calendar month to enforce fair-use limits.
-
-### D. Local Storage and Preferences (Stored on Your Device)
-The following information is stored strictly on your local device (`chrome.storage.local`):
-* Locally saved capsules and custom folder structures.
-* User preferences (such as dark/light theme, floating button visibility, and sync preferences).
-* Consent status record indicating whether you have reviewed and accepted the in-product data notice.
-* Authentication tokens (Google OAuth access tokens and Supabase session tokens) held locally to keep you signed in.
-
-<!-- REVIEW: owner -->
-* **Optional Local Resource Vault (IndexedDB)**: If you choose to add files to a capsule or enable the opt-in "Save files I attach to AI chats on this device" setting, supported text, markdown, and code files are stored strictly in your browser's local extension-origin IndexedDB (`capsule_vault`) on your device. Attached raw files and local resource excerpts are never uploaded to our servers or third-party AI providers in this mode.
+All on-device data stays until you delete it (via **Settings → Saved files on this device**, **Settings → Clear All Data**, or **Sign out and clear local data**) or uninstall the extension.
 
 ---
 
-## 3. How We Use and Handle Your Data
+## 3. Data Sent Only When You Are Signed In and Have Consented
 
-We use collected information solely for the following purposes:
+Capsule Infinity requires your explicit acceptance of the in-product data notice before enabling capture, AI summarization, or cloud sign-in. When you are **signed in** and have **consented**, the following data is transmitted:
 
-1. **Creating Context Capsules**: To extract and format user intent, key decisions, constraints, and technical details from AI conversations you choose to capture.
-2. **Cloud Synchronization**: To synchronize your saved capsules and folder structures across your devices when you are signed into an account.
-3. **Quota & Rate Management**: To count monthly compression requests and apply fair-use limits.
-4. **Product Support & Improvement**: To review user-submitted ratings and feedback to resolve technical issues.
-
-### Commercial & Marketing Restrictions
-* We do **not** sell, rent, monetize, or trade your personal information or chat content to third parties, data brokers, or advertisers.
-* We do **not** use your personal information or conversation content to serve personalized, targeted, or interest-based advertisements.
-* We do **not** use or transfer your data to assess creditworthiness or for lending purposes.
-* We do **not** use your data for purposes unrelated to the core functionality of Capsule Infinity.
-
-### Google API Limited Use Disclosure
-The use of information received from Google APIs will adhere to the Chrome Web Store User Data Policy, including the Limited Use requirements.
+1. **AI Summarization (User-Triggered Capture):** When you click Capture on a chat, a balanced head-and-tail excerpt of the conversation transcript (up to ~40,000 characters) is sent to our Supabase Edge Function (`/functions/v1/compress`), which relays it to **Google Gemini** or **Groq** to generate the structured capsule summary. Where an AI site exposes extracted text from an attached file inside the conversation payload (currently Claude), up to **1,500 characters per file** (and **4,000 characters total**) may appear inside that conversation transcript. If you are not signed in, AI summarization does not run and the extension uses its free local rule-based compressor instead.
+2. **Cloud Capsule Sync (Supabase):** When signed in, your capsules sync to Supabase PostgreSQL with: `title`, structured summary `content`, `metadata`, `platform`, `sourceUrl`, `tags`, `folderId`, token/savings counts, and resource metadata only — specifically file names, types, sizes (`resourcesDetected`), content hashes (`resourceIds`), and the `includeSummary` / `linkFiles` flags. Raw transcripts, local resource summaries (`resourcePack`), search queries (`resourceQuery`), and file bytes are **never** synced.
+3. **Google Sign-In (Supabase Auth & Google Identity Services):** If you sign in with Google (using OAuth implicit flow via `chrome.identity.launchWebAuthFlow`), we receive your email address, display name, and avatar URL from Google to authenticate your account via Supabase Auth.
+4. **Optional Feedback Submissions:** If you voluntarily submit feedback through the in-extension feedback form, we send `rating` (1–5), optional `reason` text, optional `follow_up` flag, and your `user_id` (if signed in) to Supabase (`user_feedback`).
 
 ---
 
-## 4. Storage, Security and Retention
+## 4. User-Triggered Page Interaction
 
-### Storage
-* **Local Storage**: By default, capsules, folder configurations, user settings, and session tokens are saved directly in your browser's local extension storage (`chrome.storage.local`).
-<!-- REVIEW: owner -->
-* **New-Chat Suggestions (Local Only)**: When enabled in Settings, the extension checks whether you are on a fresh AI chat page and reads your local capsule list (`chrome.storage.local`) strictly on your device to display a quick-insert suggestion chip for your newest recent capsule. Nothing from this feature is transmitted to any external server or AI provider.
-* **Cloud Database**: For users who sign in to enable cloud sync, capsules, user usage records, and feedback entries are stored in a managed PostgreSQL cloud database hosted by Supabase.
-
-### Security
-* **Encryption in Transit**: All network communications between the extension, backend servers, and AI providers use secure Transport Layer Security (HTTPS/TLS).
-* **Row Level Security (RLS)**: Cloud database tables for capsules and user usage enforce Row Level Security policies at the database layer, ensuring that authenticated users can access only their own records.
-
-### Retention
-* **Local Data**: Data stored in `chrome.storage.local` persists on your device until you delete individual items, clear your local data in settings, or uninstall the extension.
-* **Cloud Data**: If cloud sync is enabled, your account identifiers, synced capsules, and usage counters are retained in the cloud database for as long as your account remains active.
-* **AI Processing**: Conversation transcripts sent to our backend are relayed to third-party AI providers (Google Gemini and Groq) to generate the structured capsule summary, subject to their respective terms and retention practices.
+* **Conversation Capture:** On supported AI sites (ChatGPT, Claude, Gemini, DeepSeek, Copilot, Perplexity, Poe, Phind, You.com, Kagi), the extension reads conversation data from the active page (and, on ChatGPT/Claude/Gemini, the site's own conversation endpoints using your existing browser session) in temporary memory so it is ready when you click Capture. Nothing is saved or transmitted until you trigger Capture.
+* **Inserting, Copying & Attaching:** Clicking **Use in chat**, **Copy**, the new-chat suggestion chip, or **Attach** inserts text into the chat box/clipboard or simulates attaching a locally saved file. Once pasted or attached into an AI chat site, that content is handled by that AI service under its own terms and privacy policy.
 
 ---
 
-## 5. Sharing and Disclosure
+## 5. How We Use Your Data & Commercial Restrictions
 
-Capsule Infinity shares data only with the third-party infrastructure and service providers required to deliver the extension's features:
+We use collected information solely to provide Capsule Infinity's core features: generating context capsules, syncing your library across devices when signed in, enforcing monthly fair-use quotas, and responding to voluntary support/feedback submissions.
 
-* **Supabase (Backend Infrastructure)**: Supabase Inc. provides cloud database storage, authentication management, and serverless Edge Functions. When signed in, your account identifiers and saved capsules are stored in Supabase. When performing AI compression, the extension transmits the conversation transcript to a Supabase Edge Function to coordinate AI processing. ([Supabase Privacy Policy](https://supabase.com/privacy))
-* **AI Service Providers (Google Gemini & Groq)**: To generate structured capsule summaries, our backend relays conversation transcripts to generative AI providers:
-  - **Google Gemini** (via Google AI Studio / Google Cloud API; see [Google Privacy Policy](https://policies.google.com/privacy) and [Google Gemini API Additional Terms](https://ai.google.dev/gemini-api/terms))
-  - **Groq** (via GroqCloud API; see [Groq Privacy Policy](https://groq.com/privacy-policy/) and [Groq Terms of Service](https://groq.com/terms-of-service/))  
-  Your conversation text is processed by these providers under their own applicable terms and privacy policies. Because capsule compression relies on these AI providers, capturing a conversation transmits the transcript to our backend server and these AI providers **regardless of whether you are signed into an account or using the extension anonymously**.
-* **Google Identity Services**: Facilitates secure OAuth authentication when you choose to sign in, transmitting authentication tokens to verify your identity. ([Google Privacy Policy](https://policies.google.com/privacy))
-* **Email Client / Gmail**: If you choose to share a team invite via email, the extension opens a standard Gmail compose window (`mail.google.com`) in your browser with draft text pre-filled. The extension does not access, read, or send emails on your behalf; sending is controlled entirely by you.
-* **Teams Feature**: In this version of the extension, the Teams collaboration feature is displayed as "Coming Soon" and is completely disabled. No team data, member emails, or invite codes are collected, processed, or sent to external key-value databases, Supabase, or any external servers.
-* **Legal Requirements**: We may disclose information if required to do so by law, subpoena, or valid legal process.
+* **No Analytics, Ads, or Tracking:** Capsule Infinity contains no third-party analytics SDKs, advertising trackers, or telemetry beacons.
+* **No Sale or Secondary Use:** We do **not** sell, rent, or trade your data; we do **not** use your data for advertising, personalization, or credit/lending decisions.
+* **Google API Limited Use Disclosure:** The use of information received from Google APIs adheres to the [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/), including the Limited Use requirements.
 
 ---
 
-## 6. Your Choices and Deletion
+## 6. Third-Party Services & Bundled Libraries
 
-You have full control over your data stored within Capsule Infinity:
-
-* **Deleting Individual Capsules**: You can delete any saved capsule at any time through the popup or side panel interface. Deleting a capsule removes it from your local storage and, if signed in, deletes the corresponding record from the cloud database.
-* **Clear All Data (Local)**: You can wipe all locally stored capsules and reset folders at any time by selecting "Clear All Data" in the extension's side panel Settings.
-* **Signing Out**: You can sign out at any time from the Account menu. Signing out clears active session tokens and cached profile details from your local device.
-* **Sign Out and Clear Local Data (In-App)**: You can select "Sign out and clear local data" in the Account menu (in the popup or side panel). This action clears all local storage, removes local authentication tokens from your device, and resets the extension to a logged-out state. It does not delete your cloud account.
-* **Cloud Account & Cloud Data Erasure**: To request permanent deletion of your cloud account record, cloud-synced capsules, and feedback entries from our cloud database, please email `capsuleinfinity.support@gmail.com`. We will verify and process your deletion request within 30 days.
-* **Uninstalling the Extension**: You can uninstall Capsule Infinity at any time through your Chrome extensions manager (`chrome://extensions`). Uninstalling immediately deletes all data stored in `chrome.storage.local` on your device.
+* **Supabase** (authentication, PostgreSQL database with Row Level Security, and serverless Edge Functions): [Supabase Privacy Policy](https://supabase.com/privacy).
+* **Google** (Google Sign-In and Gemini API): [Google Privacy Policy](https://policies.google.com/privacy) and [Gemini API Additional Terms](https://ai.google.dev/gemini-api/terms). <!-- REVIEW: owner — confirm whether your Gemini API key uses the free tier or paid tier and document the exact Google retention/training terms that apply. -->
+* **Groq** (GroqCloud API for AI summarization failover): [Groq Privacy Policy](https://groq.com/privacy-policy/). <!-- REVIEW: owner — confirm your Groq plan's data retention and training terms before publishing. -->
+* **Bundled Open-Source Libraries:** `pdf.js` (local PDF text extraction) and `@supabase/supabase-js` are bundled inside the extension package and do not load remote scripts.
+* **Legal Requirements:** We may disclose information if required by law, subpoena, or valid legal process.
 
 ---
 
-## 7. Children
+## 7. Security & Retention
 
-Capsule Infinity is not directed to children under 13 years of age, and we do not knowingly collect personal information from children under 13. If you believe that a child under 13 has provided us with personal information, please contact us at `capsuleinfinity.support@gmail.com`, and we will promptly take steps to delete that information.
-
----
-
-## 8. International Users
-
-Our cloud and AI infrastructure providers (Supabase, Google, Groq) maintain servers in the United States and other regions. By using Capsule Infinity and enabling cloud features, you acknowledge that your information may be transferred to and processed in jurisdictions outside your country of residence, where privacy and data protection standards may differ from those in your home country.
+* **Security:** All network traffic uses HTTPS/TLS. Cloud database tables enforce PostgreSQL Row Level Security (RLS) so authenticated users can only access their own rows. Local files are isolated in the extension's own IndexedDB origin.
+* **Retention:** Local data remains on your device until you delete it or uninstall the extension. Cloud-synced capsules, usage counters, and feedback records remain in Supabase while your account is active or until you request deletion. <!-- REVIEW: owner — confirm exact cloud retention period for inactive accounts and feedback rows. -->
 
 ---
 
-## 9. Changes to This Privacy Policy
+## 8. Your Choices and Deletion
 
-We may update this Privacy Policy periodically to reflect changes in our practices, features, or regulatory requirements. Any updates will be posted to this repository with an updated "Last Updated" date at the top of the policy.
+* **Delete Individual Capsules:** Delete any capsule from the popup or side panel (removes it locally and from Supabase if signed in). Deleting a capsule keeps any locally saved files; delete saved files separately in Settings.
+* **Delete Saved Files on This Device:** Open **Sidebar → Settings → Resources & suggestions → Saved files on this device** to delete individual files or click **Delete all saved files** (wipes `capsule_vault` and captured-file URL indexes).
+* **Clear All Data / Sign Out and Clear Local Data:** **Settings → Clear All Data** wipes local capsules, folders, and the local file vault. **Account → Sign out and clear local data** wipes the local file vault, clears `chrome.storage.local`, and signs you out on this device.
+* **Cloud Account & Cloud Data Deletion:** The extension does not currently include an automated in-app cloud account deletion button. To request permanent deletion of your Supabase account, cloud-synced capsules, and feedback entries, email `capsuleinfinity.support@gmail.com` from your account email. <!-- REVIEW: owner — confirm target turnaround time (e.g., 30 days) for manual cloud account deletion requests. -->
+* **Uninstall:** Uninstalling Capsule Infinity from `chrome://extensions` immediately removes all local extension storage and IndexedDB data from your device.
 
 ---
 
-## 10. Contact
+## 9. Children
 
-If you have questions, feedback, or data privacy requests concerning this Privacy Policy, please contact us:
+Capsule Infinity is not directed to children under 13 years of age, and we do not knowingly collect personal information from children under 13. If you believe a child under 13 has provided personal information, contact `capsuleinfinity.support@gmail.com` and we will promptly delete it.
+
+---
+
+## 10. Changes to This Policy
+
+We may update this Privacy Policy to reflect changes in our features or legal requirements. Updates will be posted in this repository with a revised "Last Updated" date.
+
+---
+
+## 11. Contact
 
 * **Developer:** Muhammad Ahmad
 * **Email:** capsuleinfinity.support@gmail.com
