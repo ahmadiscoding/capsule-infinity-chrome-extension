@@ -404,6 +404,20 @@ async function runTest(name, fn) {
     assert.ok(ctxWithImg.includes('bug.png: "Red error banner" (image file, not readable as text; attach it to share it)'));
   });
 
+  await runTest('cleanAttachmentList drops junk image pointers while keeping real user image uploads', () => {
+    const list = [
+      { name: 'ae709fa3da5fc02#file_00000000d3e48208aa5a2e759985abcd', type: 'image', size: 0, readable: false },
+      { name: 'file-service://file-abc123def456', type: 'image', size: 0, readable: false },
+      { name: 'ui-screenshot.png', type: 'image', size: 48200, hash: 'img_hash_1', readable: false },
+      { name: 'UI-Screenshot.png', type: 'image', size: 0, readable: false }
+    ];
+    const cleaned = RT.cleanAttachmentList(list, new Set(['img_hash_1']));
+    assert.strictEqual(cleaned.length, 1);
+    assert.strictEqual(cleaned[0].name, 'ui-screenshot.png');
+    assert.strictEqual(cleaned[0].hash, 'img_hash_1');
+    assert.strictEqual(cleaned[0].size, 48200);
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 })();

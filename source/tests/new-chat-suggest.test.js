@@ -108,5 +108,22 @@ runTest('pickSuggestion filters junk asset pointers from resourcesDetected fileC
   assert.strictEqual(sug.fileCount, 1);
 });
 
+runTest('pickSuggestion counts real linked images and ignores junk pointers', () => {
+  const cap = {
+    id: 'cap-img',
+    title: 'UI Bug Screenshot',
+    createdAt: NOW - 1000,
+    sourceUrl: 'https://claude.ai/chat/123',
+    resourceIds: ['img_hash_1'],
+    resourcesDetected: [
+      { name: 'bug.png', type: 'image', size: 24576, hash: 'img_hash_1', readable: false },
+      { name: '1fd6e2e3b8d76ff#file_0000000012345678abcdef', type: 'image', size: 0, readable: false }
+    ]
+  };
+  const sug = NS.pickSuggestion({ capsules: [cap], state: {}, now: NOW, currentUrl: 'https://chatgpt.com/' });
+  assert.ok(sug);
+  assert.strictEqual(sug.fileCount, 1);
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);
