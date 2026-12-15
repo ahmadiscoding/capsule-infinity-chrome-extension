@@ -24,7 +24,7 @@ console.warn = function(...args) {
       showToast(`Welcome, ${user.name || 'User'}!`, 'success');
       showDashboard(user);
     } else if (message.action === 'REFRESH_CAPSULES_UI') {
-      loadDashboardData();
+      loadDashboardData({ triggerSync: false });
     }
   });
 
@@ -197,10 +197,21 @@ console.warn = function(...args) {
         showToast('Notice accepted. All features are enabled.', 'success');
         const res = await chrome.storage.local.get(['authToken', 'user']);
         if (res.authToken || res.user) {
-          loadDashboardData();
+          loadDashboardData({ triggerSync: true });
         }
       };
     }
+  }
+
+  let hasRenderedDashboardOnce = false;
+  let lastDashboardSig = '';
+  let popupSyncInFlight = false;
+  let popupSyncIndicatorTimer = null;
+
+  function computeDashboardSig(capsules, folders) {
+    const capSig = (capsules || []).map((c) => `${c?.id || ''}:${c?.updatedAt || c?.createdAt || 0}`).join('|');
+    const foldSig = (folders || []).map((f) => `${f?.id || ''}:${f?.name || ''}`).join('|');
+    return `${capSig}::${foldSig}`;
   }
 
   function showDashboard(user) {
@@ -210,67 +221,55 @@ console.warn = function(...args) {
       $('#userName').textContent = name.length > 14 ? name.slice(0, 14) + '…' : name;
       $('#userAvatar').textContent = (name[0] || 'U').toUpperCase();
     }
-    loadDashboardData();
+    loadDashboardData({ triggerSync: true });
   }
 
-  async function loadDashboardData() {
+  async function loadDashboardData({ triggerSync = false } = {}) {
+    const t0 = performance.now();
     try {
-      // Load capsules
-      let capsules = [];
-      try {
-        const allCapsules = await Storage.getAllCapsules();
-        capsules = Array.isArray(allCapsules) ? allCapsules : [];
-      } catch (err) {
-        console.warn('[Popup] Storage.getAllCapsules fallback:', err);
-        const res = await chrome.storage.local.get('capsules');
-        capsules = res.capsules || [];
-      }
-      capsules = capsules || [];
+      const cached = await chrome.storage.local.get(['capsules', 'folders', 'consent', 'authToken', 'user']);
+      const rawCaps = Array.isArray(cached.capsules) ? cached.capsules : [];
+      const capsules = [...rawCaps].sort((a, b) => (b?.updatedAt || b?.createdAt || 0) - (a?.updatedAt || a?.createdAt || 0));
+      const folders = Array.isArray(cached.folders) ? cached.folders : [];
+      const sig = computeDashboardSig(capsules, folders);
 
-      // Load folders
-      let folders = [];
-      try {
-        if (API) {
-          const f = await API.getFolders();
-          folders = f && f.folders ? f.folders : (Array.isArray(f) ? f : []);
+      if (!hasRenderedDashboardOnce || sig !== lastDashboardSig) {
+        $('#statTotal').textContent = capsules.length;
+        $('#statFolders').textContent = folders.length;
+        $('#statTeams').textContent = 0;
+        renderRecentCapsules(capsules.slice(0, 6));
+        const elapsedMs = Math.round(performance.now() - t0);
+        if (typeof ciLog === 'function') {
+          if (!hasRenderedDashboardOnce) ciLog('popup-first-render', { ms: elapsedMs });
+          else ciLog('popup-refresh-render', { ms: elapsedMs });
         }
-      } catch {}
-      if (folders.length === 0) {
-        const fr = await chrome.storage.local.get('folders');
-        folders = fr.folders || [];
+        hasRenderedDashboardOnce = true;
+        lastDashboardSig = sig;
       }
 
-      // Teams disabled in v1.0.3
-      let teams = [];
-      teams = teams || [];
+      if (triggerSync && !popupSyncInFlight && cached.consent?.accepted && (cached.authToken || cached.user)) {
+        popupSyncInFlight = true;
+        const syncEl = $('#popupSyncStatus');
+        if (popupSyncIndicatorTimer) clearTimeout(popupSyncIndicatorTimer);
+        popupSyncIndicatorTimer = setTimeout(() => {
+          if (syncEl) syncEl.style.display = 'inline';
+        }, 5000);
 
-      // Update stats
-      $('#statTotal').textContent = capsules.length;
-      $('#statFolders').textContent = folders.length;
-      $('#statTeams').textContent = teams.length;
-
-      // Update recent capsules (last 6)
-      const recent = capsules.slice(0, 6);
-      renderRecentCapsules(recent);
+        chrome.runtime.sendMessage({ type: 'SYNC_FROM_SERVER' }, () => {
+          if (popupSyncIndicatorTimer) {
+            clearTimeout(popupSyncIndicatorTimer);
+            popupSyncIndicatorTimer = null;
+          }
+          if (syncEl) syncEl.style.display = 'none';
+          popupSyncInFlight = false;
+          if (!chrome.runtime.lastError) {
+            loadDashboardData({ triggerSync: false });
+          }
+        });
+      }
     } catch (err) {
       console.error('[Popup] Dashboard load error:', err);
-      const isNetworkError = err.message && (err.message.includes('Failed to fetch') || err.message.includes('fetch')) || !navigator.onLine;
-      if (isNetworkError) {
-        showToast("Network Error: Unable to connect to cloud storage. Working offline.", "warning");
-        try {
-          const res = await chrome.storage.local.get(['capsules', 'folders']);
-          const capsules = res.capsules || [];
-          const folders = res.folders || [];
-          $('#statTotal').textContent = capsules.length;
-          $('#statFolders').textContent = folders.length;
-          $('#statTeams').textContent = 0;
-          renderRecentCapsules(capsules.slice(0, 6));
-        } catch (localErr) {
-          console.error('[Popup] Local fallback load failed:', localErr);
-        }
-      } else {
-        showToast("Sync Error: " + err.message, "error");
-      }
+      showToast('Failed to load cached capsules: ' + (err?.message || 'Unknown error'), 'error');
     }
   }
 

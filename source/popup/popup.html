@@ -986,7 +986,7 @@
             </svg>
           </div>
           <div class="stat-info">
-            <div class="stat-value" id="statTotal">0</div>
+            <div class="stat-value" id="statTotal">–</div>
             <div class="stat-label">Capsules</div>
           </div>
         </div>
@@ -997,7 +997,7 @@
             </svg>
           </div>
           <div class="stat-info">
-            <div class="stat-value" id="statFolders">0</div>
+            <div class="stat-value" id="statFolders">–</div>
             <div class="stat-label">Folders</div>
           </div>
         </div>
@@ -1011,7 +1011,7 @@
             </svg>
           </div>
           <div class="stat-info">
-            <div class="stat-value" id="statTeams">0</div>
+            <div class="stat-value" id="statTeams">–</div>
             <div class="stat-label">Teams</div>
           </div>
         </div>
@@ -1060,7 +1060,7 @@
 
       <!-- Recent Capsules -->
       <div class="section-header">
-        <span class="section-title">Recent Capsules</span>
+        <span class="section-title">Recent Capsules<span id="popupSyncStatus" style="display:none;font-size:10px;font-weight:400;color:#94a3b8;margin-left:6px;">Syncing...</span></span>
         <button class="view-all-btn" id="viewAllBtn" title="View all capsules in sidebar">
           <span>View All</span>
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -1070,10 +1070,8 @@
         </button>
       </div>
       <div class="capsules-list" id="recentCapsules">
-        <div class="empty-state">
-          <div class="empty-state-icon"><img src="../assets/logo-square-512.png" alt="Capsule Infinity"></div>
-          <div class="empty-state-title">No capsules yet.</div>
-          <div class="empty-state-text">Start by capturing a conversation!</div>
+        <div class="empty-state" style="padding:18px 12px;">
+          <div class="empty-state-text">Loading...</div>
         </div>
       </div>
 

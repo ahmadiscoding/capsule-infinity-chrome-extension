@@ -23,9 +23,9 @@ console.warn = function(...args) {
       const user = message.user;
       showToast(`Welcome, ${user.name || 'User'}!`, 'success');
       showScreen('app');
-      loadAllData();
+      loadAllData({ triggerSync: true });
     } else if (message.action === 'REFRESH_CAPSULES_UI') {
-      loadAllData();
+      loadAllData({ triggerSync: false });
     }
   });
 
@@ -230,7 +230,7 @@ console.warn = function(...args) {
     const result = await chrome.storage.local.get(['authToken', 'user', 'googleAuth']);
     if (result.authToken || result.user) {
       showScreen('app');
-      await loadAllData();
+      await loadAllData({ triggerSync: true });
     } else {
       showScreen('login');
     }
@@ -428,42 +428,53 @@ console.warn = function(...args) {
   });
 
   // =============================================
-  // DATA LOADING
+  // DATA LOADING (cache-first, non-blocking sync)
   // =============================================
-  async function loadAllData() {
-    await Promise.all([loadCapsules(), loadFolders(), loadTeams()]);
-    renderAll();
+  let hasRenderedSidebarOnce = false;
+  let lastSidebarSig = '';
+  let sidebarSyncInFlight = false;
+
+  function computeSidebarSig(capsules, folders) {
+    const capSig = (capsules || []).map((c) => `${c?.id || ''}:${c?.updatedAt || c?.createdAt || 0}`).join('|');
+    const foldSig = (folders || []).map((f) => `${f?.id || ''}:${f?.name || ''}`).join('|');
+    return `${capSig}::${foldSig}`;
   }
 
-  async function loadCapsules() {
+  async function loadAllData({ triggerSync = false } = {}) {
+    const t0 = performance.now();
     try {
-      const data = await Storage.getAllCapsules();
-      state.capsules = Array.isArray(data) ? data : [];
+      const cached = await chrome.storage.local.get(['capsules', 'folders', 'consent', 'authToken', 'user']);
+      const capsules = Array.isArray(cached.capsules) ? cached.capsules : [];
+      const folders = Array.isArray(cached.folders) ? cached.folders : [];
+      const sig = computeSidebarSig(capsules, folders);
+
+      state.capsules = capsules;
+      state.folders = folders;
+      state.teams = [];
+
+      if (!hasRenderedSidebarOnce || sig !== lastSidebarSig) {
+        renderAll();
+        const elapsedMs = Math.round(performance.now() - t0);
+        if (typeof ciLog === 'function') {
+          if (!hasRenderedSidebarOnce) ciLog('sidebar-first-render', { ms: elapsedMs });
+          else ciLog('sidebar-refresh-render', { ms: elapsedMs });
+        }
+        hasRenderedSidebarOnce = true;
+        lastSidebarSig = sig;
+      }
+
+      if (triggerSync && !sidebarSyncInFlight && cached.consent?.accepted && (cached.authToken || cached.user)) {
+        sidebarSyncInFlight = true;
+        chrome.runtime.sendMessage({ type: 'SYNC_FROM_SERVER' }, () => {
+          sidebarSyncInFlight = false;
+          if (!chrome.runtime.lastError) {
+            loadAllData({ triggerSync: false });
+          }
+        });
+      }
     } catch (err) {
-      console.warn('[Sidebar] Storage.getAllCapsules fallback:', err);
-      const res = await chrome.storage.local.get('capsules');
-      state.capsules = res.capsules || [];
+      console.error('[Sidebar] loadAllData cache error:', err);
     }
-  }
-
-  async function loadFolders() {
-    try {
-      let data = null;
-      if (API) {
-        try { data = await API.getFolders(); if (data) data = data.folders || data; } catch {}
-      }
-      if (!data || !Array.isArray(data) || data.length === 0) {
-        const fr = await chrome.storage.local.get('folders');
-        data = fr.folders || [];
-      }
-      state.folders = Array.isArray(data) ? data : [];
-    } catch {
-      state.folders = [];
-    }
-  }
-
-  async function loadTeams() {
-    state.teams = [];
   }
 
   // =============================================
