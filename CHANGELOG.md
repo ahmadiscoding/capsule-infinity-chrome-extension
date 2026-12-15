@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.0] - 2026-12-15
+### Added
+* Local-only resource vault (`IndexedDB`) supporting text, markdown, code, and locally parsed PDF files (scanned PDFs without text are not supported yet).
+* Capture modal **Resources** section with manual file adding, keyword summary builder (`Context only` vs `Context + resources`), and local file linking.
+* Opt-in local file saving (`Save files I attach to AI chats on this device`) and a **Saved files on this device** manager in Sidebar Settings with per-file and bulk deletion.
+* One-click **Use in chat** from the popup and sidebar, a new-chat suggestion chip for recent capsules, and an optional **Saved on this device** Attach/Download offer when inserting with resources.
+* One-time **What's new** announcement across AI chat pages, popup, and sidebar, plus an on-demand **What's new** dialog in Settings.
+
+### Changed
+* Popup and sidebar now render immediately from local cache and sync in the background without blocking.
+* **Clear All Data** and **Sign out and clear local data** now also wipe the local file vault.
+* Narrowed extension `web_accessible_resources` and excluded unused assets from the store package.
+
+### Fixed
+* Improved **Use in chat** tab targeting, verified composer insertion, and clear fallback toasts when a chat tab needs a refresh.
+* Filtered internal platform asset pointers from detected attachment lists and counts.
+
 ## [1.0.3.3] - 2026-12-06
 ### Changed
 * Improved reliability and data safety for sync and large attachments.

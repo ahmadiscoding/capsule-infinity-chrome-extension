@@ -60,7 +60,7 @@ Brainstorming or debugging code across different model engines (e.g. migrating a
 
 ![Feature Cards](https://raw.githubusercontent.com/ahmadiscoding/capsule-infinity-chrome-extension/main/source/assets/banners/feature_banner.svg)
 
-* **AI Compression Backend**: Server-side LLM engine supporting smart routing with 10s timeout failovers, without exposing provider API keys to client extensions.
+* **AI Compression Backend**: Server-side LLM engine (when signed in and consented) supporting smart routing with timeout failovers, without exposing provider API keys to client extensions. Local rule-based compression is used when signed out.
 * **Narrative Capsule Format**: Structured output with clear sections (`User Intent`, `Key decisions made`, `Constraints or requirements identified`, and `Technicalities/Details`) saving 80–90% of tokens while preserving 100% of technical fidelity.
 * **Smart Deduplication Caching**: Conversation fingerprinting returns previously generated capsules instantly without consuming monthly AI quota when chats are unchanged.
 * **Auto-Scroll Complete Scraper**: Smoothly scrolls dynamic containers to the top before capturing to guarantee 100% chat history coverage from message 1.
@@ -68,7 +68,7 @@ Brainstorming or debugging code across different model engines (e.g. migrating a
 * **Contextual Floating Banners**: Signal-driven, animated injected banners for long conversation notifications, rotating capture statuses, and saved context quick-pickers.
 * **Gmail Web Compose Everywhere**: Direct Gmail web compose integration for Pro access requests and support inquiries.
 * **Persistent Feedback & Support**: In-app 1–5 star ratings and persistent support entry point in the popup and sidebar.
-* **Supabase Cloud Sync & Local Fallback**: Seamless cloud replication via authenticated PKCE Google OAuth sessions, with zero service interruption local fallback to `chrome.storage.local`.
+* **Supabase Cloud Sync & Local Fallback**: Seamless cloud replication via Google OAuth sign-in, with zero service interruption local fallback to `chrome.storage.local` and local-only file storage in `IndexedDB`.
 * **Branded Watermark Footers**: Muted copyright footer branding placed inside popup and sidebar views.
 
 ---
@@ -156,7 +156,7 @@ Here are screenshots of Capsule Infinity in action showing its beautiful light a
 ![Roadmap Timeline](https://raw.githubusercontent.com/ahmadiscoding/capsule-infinity-chrome-extension/main/source/assets/diagrams/roadmap.svg)
 
 * **Milestone 1: Core Performance (Completed)**: Scraper engine, chunked save queue, timeout guards.
-* **Milestone 2: Cloud Sync (Completed)**: Supabase sync integration, Google Account PKCE auth, local cache fallback.
+* **Milestone 2: Cloud Sync (Completed)**: Supabase sync integration, Google OAuth sign-in, local cache fallback.
 * **Milestone 3: AI Compression Backend (Completed)**: Server-side LLM engine with Gemini & Groq failover, structured narrative schemas, deduplication caching, and usage limits.
 * **Milestone 4: Workspace Collaboration (Planned / Upcoming)**: Multi-user organization team workspaces list, automated Supabase team schema migrations, and secure OTP/Invite key credentials exchange framework.
 * **Milestone 5: Mobile Expansion (Planned / Future)**: Dedicated iOS and Android mobile apps alongside mobile browser extensions support to seamlessly carry capsules across devices.
