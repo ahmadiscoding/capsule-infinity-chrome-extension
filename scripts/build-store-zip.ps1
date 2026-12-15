@@ -14,12 +14,14 @@ $tempDir = Join-Path $env:TEMP ("capsule-store-build-" + [guid]::NewGuid().ToStr
 New-Item -ItemType Directory -Path $tempDir | Out-Null
 
 try {
-  $excludeDirs = @("dev", "tests", "offscreen")
+  $excludeDirs = @("dev", "tests")
   Get-ChildItem -Path $sourceDir -Force | Where-Object {
     -not ($_.PSIsContainer -and ($excludeDirs -contains $_.Name))
   } | ForEach-Object {
     Copy-Item -Path $_.FullName -Destination (Join-Path $tempDir $_.Name) -Recurse -Force
   }
+  # offscreen/pdf-parse.* is used by background.js (PDF parsing); the unused skeleton is not shipped
+  Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $tempDir "offscreen\offscreen.html"), (Join-Path $tempDir "offscreen\offscreen.js")
 
   if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
   Compress-Archive -Path (Join-Path $tempDir "*") -DestinationPath $zipPath -Force
