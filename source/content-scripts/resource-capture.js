@@ -78,22 +78,36 @@
       for (const file of Array.from(fileList)) {
         try {
           if (!file) continue;
-          const fType = CapsuleResourceTools.classifyFile(file.name, file.type);
-          if (!['text', 'markdown', 'code', 'unknown', 'pdf'].includes(fType)) {
+          let fType = CapsuleResourceTools.classifyFile(file.name, file.type);
+          if (!['text', 'markdown', 'code', 'unknown', 'pdf', 'image'].includes(fType)) {
             diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: `unsupported-${fType}` });
             continue;
           }
-          const maxBytes = fType === 'pdf' ? limits.PDF_AUTO_CAPTURE_MAX_BYTES : limits.MAX_FILE_BYTES;
+          const maxBytes = fType === 'pdf'
+            ? limits.PDF_AUTO_CAPTURE_MAX_BYTES
+            : (fType === 'image' ? (limits.MAX_IMAGE_BYTES || limits.MAX_FILE_BYTES) : limits.MAX_FILE_BYTES);
           if (file.size > maxBytes) {
             diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'exceeds-max-bytes' });
             continue;
           }
-          if (fType === 'unknown' && !(await isUnknownUtf8Text(file))) {
-            diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'unsupported-binary' });
-            continue;
+          if (fType === 'image') {
+            const headImg = new Uint8Array(await file.slice(0, Math.min(16, file.size || 0)).arrayBuffer());
+            if (!CapsuleResourceTools.sniffImageBytes || !CapsuleResourceTools.sniffImageBytes(headImg)) {
+              diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'invalid-image-bytes' });
+              continue;
+            }
+          } else if (fType === 'unknown') {
+            const headImg = new Uint8Array(await file.slice(0, Math.min(16, file.size || 0)).arrayBuffer());
+            if (CapsuleResourceTools.sniffImageBytes && CapsuleResourceTools.sniffImageBytes(headImg)) {
+              fType = 'image';
+            } else if (!(await isUnknownUtf8Text(file))) {
+              diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'unsupported-binary' });
+              continue;
+            }
           }
+          const uploadName = file.name || (fType === 'image' ? 'pasted-image.png' : 'unnamed');
           const uploadId = 'up_ac_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
-          const startRes = await sendMsg({ type: 'RESOURCE_PUT_START', uploadId, meta: { name: file.name, mime: file.type, size: file.size } });
+          const startRes = await sendMsg({ type: 'RESOURCE_PUT_START', uploadId, meta: { name: uploadName, mime: file.type, size: file.size } });
           if (startRes.error) {
             diagLog('auto-capture', { eventType, size: file.size || 0, accepted: false, reason: 'put-start-error' });
             continue;

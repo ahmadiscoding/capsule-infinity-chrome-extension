@@ -2781,7 +2781,7 @@
               <label class="ci-form-label" style="margin:0;">Resources</label>
               <button type="button" class="ci-resource-btn-sm" id="ci-res-add-btn">+ Add file</button>
             </div>
-            <input type="file" id="ci-res-file-input" style="display:none;" />
+            <input type="file" id="ci-res-file-input" accept="image/png,image/jpeg,image/gif,image/webp,.pdf,.txt,.md,.markdown,.mdx,.csv,.tsv,.ipynb,.js,.jsx,.ts,.tsx,.py,.java,.c,.h,.cpp,.hpp,.cs,.go,.rs,.rb,.php,.swift,.kt,.kts,.scala,.lua,.r,.m,.sql,.sh,.bash,.zsh,.bat,.ps1,.asm,.s,.v,.sv,.vhd,.vhdl,.html,.htm,.css,.scss,.json,.jsonc,.yaml,.yml,.toml,.ini,.cfg,.conf,.xml,.tex,.gradle,.cmake" style="display:none;" />
             <div class="ci-resources-box" id="ci-resources-box">
               <div id="ci-res-list"></div>
               <div id="ci-res-autocap-prompt" style="display:none;margin-top:8px;padding:7px 9px;background:rgba(99,102,241,0.1);border:1px solid rgba(99,102,241,0.28);border-radius:7px;font-size:11px;color:#cbd5e1;line-height:1.4;"></div>
@@ -3096,7 +3096,7 @@
     }
 
     async function uploadFileToVault(file, targetIdx) {
-      const fType = classify(file.name, file.type);
+      let fType = classify(file.name, file.type);
       let item;
       if (targetIdx >= 0 && resourceItems[targetIdx]) {
         item = resourceItems[targetIdx];
@@ -3104,24 +3104,49 @@
         item.type = fType;
         item.size = file.size;
       } else {
-        item = { name: file.name, type: fType, size: file.size, hash: null, readable: false, tokens: 0, uploadingProgress: '' };
+        item = { name: file.name, type: fType, size: file.size, hash: null, readable: false, kind: fType, attachable: fType === 'image', note: '', tokens: 0, uploadingProgress: '' };
         resourceItems.push(item);
       }
-      if (fType === 'image' || fType === 'unsupported') {
+      if (fType === 'unsupported') {
         item.uploadingProgress = '';
+        if (targetIdx < 0) resourceItems.pop();
         renderResources();
-        showToast('Not supported yet (only text, markdown, code, and PDF files are supported)', 'info');
+        showToast('Not supported yet (only text, markdown, code, PDF, and PNG/JPEG/GIF/WebP images are supported)', 'info');
         return;
       }
       const limits = typeof CapsuleResourceTools !== 'undefined' ? CapsuleResourceTools.CAPSULE_LIMITS : null;
       const maxBytes = fType === 'pdf'
         ? (limits?.MAX_PDF_BYTES || (100 * 1024 * 1024))
-        : (limits?.MAX_FILE_BYTES || (10 * 1024 * 1024));
+        : (fType === 'image'
+          ? (limits?.MAX_IMAGE_BYTES || (10 * 1024 * 1024))
+          : (limits?.MAX_FILE_BYTES || (10 * 1024 * 1024)));
       if (file.size > maxBytes) {
         item.uploadingProgress = '';
+        if (targetIdx < 0) resourceItems.pop();
         renderResources();
-        showToast(fType === 'pdf' ? 'PDF exceeds 100 MB limit' : 'File exceeds 10 MB limit', 'error');
+        showToast(fType === 'pdf' ? 'PDF exceeds 100 MB limit' : (fType === 'image' ? 'Image exceeds 10 MB limit' : 'File exceeds 10 MB limit'), 'error');
         return;
+      }
+      if (fType === 'image' || fType === 'unknown') {
+        try {
+          const headBuf = new Uint8Array(await file.slice(0, Math.min(16, file.size || 0)).arrayBuffer());
+          const sniff = (typeof CapsuleResourceTools !== 'undefined' && CapsuleResourceTools.sniffImageBytes)
+            ? CapsuleResourceTools.sniffImageBytes(headBuf)
+            : null;
+          if (fType === 'image' && !sniff) {
+            item.uploadingProgress = '';
+            if (targetIdx < 0) resourceItems.pop();
+            renderResources();
+            showToast('Unsupported or invalid image file (PNG, JPEG, GIF, WebP only).', 'info');
+            return;
+          }
+          if (fType === 'unknown' && sniff) {
+            fType = 'image';
+            item.type = 'image';
+            item.kind = 'image';
+            item.attachable = true;
+          }
+        } catch (_) {}
       }
       const uploadId = 'up_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
       item.uploadingProgress = 'Uploading 0%';
@@ -3148,6 +3173,9 @@
       if (endRes.error) { renderResources(); showToast(endRes.error, 'error'); return; }
       item.hash = endRes.hash;
       item.readable = !!endRes.readable;
+      item.kind = endRes.kind || item.type;
+      item.attachable = typeof endRes.attachable === 'boolean' ? endRes.attachable : (item.type === 'image');
+      if (typeof endRes.note === 'string') item.note = endRes.note;
       item.tokens = endRes.tokens || 0;
       item.parseStatus = endRes.parseStatus || (item.readable ? 'ok' : 'pending');
       item.pages = endRes.pages || 0;
