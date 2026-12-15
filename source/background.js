@@ -3,11 +3,11 @@
 // ============================================
 
 try {
-  importScripts('lib/supabase-js.js', 'lib/supabase-client.js', 'lib/storage.js', 'lib/resource-tools.js', 'lib/vault.js');
+  importScripts('lib/supabase-js.js', 'lib/supabase-client.js', 'lib/storage.js', 'lib/resource-tools.js', 'lib/vault.js', 'lib/utils.js');
 } catch (e) {
   console.warn('[Background] importScripts relative failed, trying root-relative path:', e);
   try {
-    importScripts('/lib/supabase-js.js', '/lib/supabase-client.js', '/lib/storage.js', '/lib/resource-tools.js', '/lib/vault.js');
+    importScripts('/lib/supabase-js.js', '/lib/supabase-client.js', '/lib/storage.js', '/lib/resource-tools.js', '/lib/vault.js', '/lib/utils.js');
   } catch (err) {
     console.error('[Background] importScripts failed to load Supabase libraries:', err);
   }
@@ -33,7 +33,13 @@ chrome.action.onClicked.addListener((tab) => {
 });
 
 // Install: create context menus, init defaults
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
+  if (details?.reason === 'install') {
+    try {
+      const wnId = (typeof CapsuleUtils !== 'undefined' && CapsuleUtils.WHATS_NEW_ID) || '1.1.0';
+      chrome.storage.local.set({ lastSeenWhatsNewId: wnId }).catch(() => {});
+    } catch (_) {}
+  }
   chrome.contextMenus.create({
     id: 'ci-capture',
     title: 'Capture as Capsule',

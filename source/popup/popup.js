@@ -857,6 +857,36 @@ console.warn = function(...args) {
     } catch {}
   });
 
+  // ---- What's new banner ----
+  async function syncPopupWhatsNew() {
+    const banner = $('#popupWhatsNewBanner');
+    if (!banner || !Utils?.shouldShowWhatsNew) return;
+    const show = await Utils.shouldShowWhatsNew();
+    banner.style.display = show ? 'block' : 'none';
+  }
+
+  const dismissPopupWhatsNew = async () => {
+    const banner = $('#popupWhatsNewBanner');
+    if (banner) banner.style.display = 'none';
+    if (Utils?.markWhatsNewSeen) await Utils.markWhatsNewSeen();
+  };
+  $('#popupWhatsNewGotIt')?.addEventListener('click', dismissPopupWhatsNew);
+  $('#popupWhatsNewClose')?.addEventListener('click', dismissPopupWhatsNew);
+  document.addEventListener('keydown', (e) => {
+    const banner = $('#popupWhatsNewBanner');
+    if (e.key === 'Escape' && banner && banner.style.display !== 'none') {
+      dismissPopupWhatsNew();
+    }
+  });
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes.lastSeenWhatsNewId) {
+        syncPopupWhatsNew();
+      }
+    });
+  } catch (_) {}
+
   // ---- Init ----
   init();
+  syncPopupWhatsNew();
 })();

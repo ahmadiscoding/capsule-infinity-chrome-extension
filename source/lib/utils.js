@@ -331,6 +331,34 @@ const CapsuleUtils = {
       'info'
     );
   },
+  WHATS_NEW_ID: '1.1.0',
+  WHATS_NEW_CONTENT: {
+    title: "What's new in Capsule Infinity",
+    bullets: [
+      'Save files once. Capsule can keep your PDFs, text and code files on this device only (never uploaded), so you do not have to upload them again. Turn it on in Settings.',
+      'Choose what to paste: Context only, or Context + resources. If a file is saved on this device you also get an optional Attach / Download offer (attach is best effort and depends on the site).',
+      'Open a new chat and Capsule offers your latest capsule in one tap.'
+    ],
+    footnote: 'Scanned PDFs without text are not supported yet.',
+    shortSummary: 'Save PDFs, text & code locally once, choose Context vs Context + resources, and get a one-tap chip on new chats.'
+  },
+  async shouldShowWhatsNew() {
+    try {
+      const res = await chrome.storage.local.get('lastSeenWhatsNewId');
+      return res?.lastSeenWhatsNewId !== this.WHATS_NEW_ID;
+    } catch (_) {
+      return false;
+    }
+  },
+  async markWhatsNewSeen() {
+    try {
+      await chrome.storage.local.set({ lastSeenWhatsNewId: this.WHATS_NEW_ID });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  },
   async copyToClipboard(text) { try{await navigator.clipboard.writeText(text);return true;}catch{const ta=document.createElement('textarea');ta.value=text;ta.style.cssText='position:fixed;left:-9999px';document.body.appendChild(ta);ta.select();document.execCommand('copy');document.body.removeChild(ta);return true;} }
 };
 if(typeof window!=='undefined'){window.CapsuleUtils=CapsuleUtils;window.ciLog=ciLog;}
+if(typeof self!=='undefined'){self.CapsuleUtils=CapsuleUtils;}

@@ -55,3 +55,7 @@ How Capsule Infinity handles attached files today.
 - **Nothing leaves the device:** Suggestion matching, state tracking (`used`/`dismissed`, capped at 50 entries), and rendering happen strictly locally with zero network calls.
 - **How to turn it off:** Toggle **Suggest my latest capsule when I open a new chat** off in Sidebar Settings (*Resources & suggestions*), or click **×** on the chip and click **Turn off suggestions**. When off, no observers attach and no capsule list is read.
 - **Known limits:** Only runs on the four main AI sites; hides automatically if you start typing, navigate away, or after 90 seconds; never submits a chat message automatically.
+
+## What's new announcement
+
+- After an extension update (when `chrome.storage.local.lastSeenWhatsNewId` differs from `CapsuleUtils.WHATS_NEW_ID`), Capsule shows a one-time summary card on supported AI sites (bottom-right after 2.5 s when the composer is empty) and a compact banner in the popup and sidebar. Fresh installs set `lastSeenWhatsNewId` silently in `onInstalled` so new users are not interrupted. Dismissing any surface syncs across all surfaces via `chrome.storage.onChanged`, and the same highlights can be reopened any time from **Settings → Resources & suggestions → What's new**.

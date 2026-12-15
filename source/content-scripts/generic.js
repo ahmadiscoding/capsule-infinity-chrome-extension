@@ -4340,6 +4340,11 @@
       checkAndShowContextualBanner();
     }, 1500);
 
+    // One-time What's new card on supported AI chat pages (2.5s delay)
+    setTimeout(() => {
+      checkAndShowWhatsNewCard();
+    }, 2500);
+
     // If dialogue not found yet, start retrying to bind drag & drop
     if (!findDialogueBox()) {
       let retryCount = 0;
@@ -4356,6 +4361,72 @@
 
     // Start MutationObservers for long-term reliability
     startObservers();
+  }
+
+  async function checkAndShowWhatsNewCard() {
+    try {
+      if (typeof CapsuleUtils === 'undefined' || typeof CapsuleUtils.shouldShowWhatsNew !== 'function') return;
+      if (!['chatgpt', 'claude', 'gemini', 'deepseek'].includes(PLATFORM)) return;
+      if (document.getElementById('ci-capture-modal') || document.getElementById('ci-whats-new-card')) return;
+      const box = findDialogueBox();
+      if (box && readComposerTextLength(box) > 0) return;
+
+      const shouldShow = await CapsuleUtils.shouldShowWhatsNew();
+      if (!shouldShow) return;
+      if (document.getElementById('ci-capture-modal') || document.getElementById('ci-whats-new-card')) return;
+      const liveBox = findDialogueBox();
+      if (liveBox && readComposerTextLength(liveBox) > 0) return;
+
+      const content = CapsuleUtils.WHATS_NEW_CONTENT;
+      const card = document.createElement('div');
+      card.id = 'ci-whats-new-card';
+      card.className = 'ci-whats-new-card';
+      card.setAttribute('role', 'dialog');
+      card.setAttribute('aria-label', content.title);
+      card.style.cssText = 'position:fixed;right:20px;bottom:84px;width:330px;max-width:calc(100vw - 32px);z-index:2147483640;background:#111322;color:#e2e8f0;border:1px solid rgba(129,140,248,0.4);border-radius:12px;padding:14px 16px;box-shadow:0 14px 36px rgba(0,0,0,0.45);font-family:Inter,system-ui,-apple-system,sans-serif;font-size:12px;line-height:1.45;';
+      const bulletsHtml = content.bullets.map((b) => `<li style="margin-bottom:6px;">${CapsuleUtils.sanitize(b)}</li>`).join('');
+      card.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <strong style="font-size:13px;color:#f8fafc;">${CapsuleUtils.sanitize(content.title)}</strong>
+          <button type="button" id="ci-wn-close" aria-label="Close" style="background:none;border:none;color:#94a3b8;font-size:17px;line-height:1;cursor:pointer;padding:0 2px;">&times;</button>
+        </div>
+        <ul style="margin:0 0 8px 16px;padding:0;color:#cbd5e1;">${bulletsHtml}</ul>
+        <div style="font-size:11px;color:#94a3b8;margin-bottom:12px;">${CapsuleUtils.sanitize(content.footnote)}</div>
+        <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;">
+          <button type="button" id="ci-wn-open" style="padding:6px 10px;border-radius:7px;border:1px solid rgba(129,140,248,0.4);background:rgba(99,102,241,0.14);color:#c7d2fe;font-size:11.5px;font-weight:600;cursor:pointer;">Open Capsule Infinity</button>
+          <button type="button" id="ci-wn-gotit" style="padding:6px 12px;border-radius:7px;border:none;background:#6366f1;color:#fff;font-size:11.5px;font-weight:600;cursor:pointer;">Got it</button>
+        </div>
+      `;
+
+      const removeCard = () => {
+        document.removeEventListener('keydown', onEsc, true);
+        card.remove();
+      };
+      const dismissAndSave = async () => {
+        removeCard();
+        await CapsuleUtils.markWhatsNewSeen();
+      };
+      const onEsc = (e) => {
+        if (e.key === 'Escape') dismissAndSave();
+      };
+      card.querySelector('#ci-wn-close')?.addEventListener('click', (e) => { e.stopPropagation(); dismissAndSave(); });
+      card.querySelector('#ci-wn-gotit')?.addEventListener('click', (e) => { e.stopPropagation(); dismissAndSave(); });
+      card.querySelector('#ci-wn-open')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dismissAndSave();
+        try { chrome.runtime.sendMessage({ type: 'OPEN_SIDEBAR' }); } catch (_) {}
+      });
+      document.addEventListener('keydown', onEsc, true);
+      document.body.appendChild(card);
+
+      try {
+        chrome.storage.onChanged.addListener((changes, area) => {
+          if (area === 'local' && changes.lastSeenWhatsNewId?.newValue === CapsuleUtils.WHATS_NEW_ID) {
+            removeCard();
+          }
+        });
+      } catch (_) {}
+    } catch (_) {}
   }
 
   // Run at document_start (before DOM ready) or document_idle

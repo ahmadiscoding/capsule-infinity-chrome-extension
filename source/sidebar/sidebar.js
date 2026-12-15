@@ -1628,7 +1628,93 @@ console.warn = function(...args) {
   }
 
   // =============================================
+  // WHAT'S NEW (banner + on-demand settings modal)
+  // =============================================
+  async function syncSidebarWhatsNew() {
+    const banner = $('#sidebarWhatsNewBanner');
+    if (!banner || !Utils?.shouldShowWhatsNew) return;
+    const show = await Utils.shouldShowWhatsNew();
+    banner.style.display = show ? 'block' : 'none';
+  }
+
+  const dismissSidebarWhatsNew = async () => {
+    const banner = $('#sidebarWhatsNewBanner');
+    if (banner) banner.style.display = 'none';
+    if (Utils?.markWhatsNewSeen) await Utils.markWhatsNewSeen();
+  };
+  $('#sidebarWhatsNewGotIt')?.addEventListener('click', dismissSidebarWhatsNew);
+  $('#sidebarWhatsNewClose')?.addEventListener('click', dismissSidebarWhatsNew);
+
+  function openWhatsNewModal() {
+    const existing = $('#ciSidebarWhatsNewModal');
+    if (existing) existing.remove();
+    const content = Utils?.WHATS_NEW_CONTENT || {
+      title: "What's new in Capsule Infinity",
+      bullets: [
+        'Save files once. Capsule can keep your PDFs, text and code files on this device only (never uploaded), so you do not have to upload them again. Turn it on in Settings.',
+        'Choose what to paste: Context only, or Context + resources. If a file is saved on this device you also get an optional Attach / Download offer (attach is best effort and depends on the site).',
+        'Open a new chat and Capsule offers your latest capsule in one tap.'
+      ],
+      footnote: 'Scanned PDFs without text are not supported yet.'
+    };
+    const modal = document.createElement('div');
+    modal.id = 'ciSidebarWhatsNewModal';
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-label', content.title);
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.65);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px;';
+    const bulletsHtml = content.bullets.map((b) => `<li style="margin-bottom:8px;">${escHtml(b)}</li>`).join('');
+    modal.innerHTML = `
+      <div style="width:100%;max-width:340px;background:#111322;border:1px solid rgba(129,140,248,0.35);border-radius:12px;padding:16px;color:#e2e8f0;box-shadow:0 16px 40px rgba(0,0,0,0.45);font-size:12px;line-height:1.5;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+          <strong style="font-size:13.5px;color:#f8fafc;">${escHtml(content.title)}</strong>
+          <button type="button" id="ciWhatsNewModalClose" aria-label="Close" style="background:none;border:none;color:#94a3b8;font-size:18px;line-height:1;cursor:pointer;padding:0 2px;">&times;</button>
+        </div>
+        <ul style="margin:0 0 10px 16px;padding:0;color:#cbd5e1;">${bulletsHtml}</ul>
+        <div style="font-size:11px;color:#94a3b8;margin-bottom:14px;">${escHtml(content.footnote)}</div>
+        <div style="display:flex;justify-content:flex-end;">
+          <button type="button" id="ciWhatsNewModalGotIt" style="padding:6px 14px;border-radius:8px;border:none;background:#6366f1;color:#fff;font-size:12px;font-weight:600;cursor:pointer;">Got it</button>
+        </div>
+      </div>
+    `;
+    const closeOnly = () => {
+      document.removeEventListener('keydown', onModalKey);
+      modal.remove();
+    };
+    const onModalKey = (e) => {
+      if (e.key === 'Escape') closeOnly();
+    };
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeOnly();
+    });
+    modal.querySelector('#ciWhatsNewModalClose')?.addEventListener('click', closeOnly);
+    modal.querySelector('#ciWhatsNewModalGotIt')?.addEventListener('click', async () => {
+      await dismissSidebarWhatsNew();
+      closeOnly();
+    });
+    document.addEventListener('keydown', onModalKey);
+    document.body.appendChild(modal);
+    modal.querySelector('#ciWhatsNewModalGotIt')?.focus();
+  }
+
+  $('#btnOpenWhatsNew')?.addEventListener('click', openWhatsNewModal);
+  document.addEventListener('keydown', (e) => {
+    const banner = $('#sidebarWhatsNewBanner');
+    if (e.key === 'Escape' && !$('#ciSidebarWhatsNewModal') && banner && banner.style.display !== 'none') {
+      dismissSidebarWhatsNew();
+    }
+  });
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes.lastSeenWhatsNewId) {
+        syncSidebarWhatsNew();
+      }
+    });
+  } catch (_) {}
+
+  // =============================================
   // INIT
   // =============================================
   init();
+  syncSidebarWhatsNew();
 })();
